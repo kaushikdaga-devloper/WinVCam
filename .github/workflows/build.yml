@@ -141,6 +141,85 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
+      - name: Stage installer payload
+        shell: pwsh
+        run: |
+          $binaryDirectory = Join-Path $env:GITHUB_WORKSPACE 'build\bin'
+          $payloadDirectory = Join-Path $env:GITHUB_WORKSPACE 'dist\installer\payload'
+          $scriptsDirectory = Join-Path $payloadDirectory 'scripts'
+          New-Item -ItemType Directory -Path $scriptsDirectory -Force | Out-Null
+
+          foreach ($binaryName in @('WinVCam.exe', 'VCamSource.dll')) {
+              $binaryPath = Join-Path $binaryDirectory $binaryName
+              if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
+                  throw "The Release build is missing '$binaryPath'."
+              }
+              Copy-Item -LiteralPath $binaryPath -Destination $payloadDirectory -Force
+          }
+
+          foreach ($family in @('avcodec', 'avformat', 'avutil', 'swscale', 'swresample')) {
+              $runtimeDlls = @(Get-ChildItem -LiteralPath $binaryDirectory -Filter "$family-*.dll" -File)
+              if ($runtimeDlls.Count -eq 0) {
+                  throw "The Release build is missing the $family FFmpeg runtime DLL."
+              }
+              Copy-Item -LiteralPath $runtimeDlls.FullName -Destination $payloadDirectory -Force
+          }
+
+          foreach ($scriptName in @('register_vcam.ps1', 'unregister_vcam.ps1')) {
+              $scriptPath = Join-Path $env:GITHUB_WORKSPACE "scripts\$scriptName"
+              if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+                  throw "The installer is missing '$scriptPath'."
+              }
+              Copy-Item -LiteralPath $scriptPath -Destination $scriptsDirectory -Force
+          }
+
+          $ytDlpPath = Join-Path $env:GITHUB_WORKSPACE 'assets\yt-dlp.exe'
+          if (Test-Path -LiteralPath $ytDlpPath -PathType Leaf) {
+              $assetsDirectory = Join-Path $payloadDirectory 'assets'
+              New-Item -ItemType Directory -Path $assetsDirectory -Force | Out-Null
+              Copy-Item -LiteralPath $ytDlpPath -Destination $assetsDirectory -Force
+          }
+
+      - name: Locate Inno Setup
+        shell: pwsh
+        run: |
+          $compilerCandidates = @(
+              (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+              (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          )
+          $compiler = $compilerCandidates |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+              Select-Object -First 1
+
+          if (-not $compiler) {
+              & choco install innosetup --yes --no-progress
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Chocolatey could not install Inno Setup (exit code $LASTEXITCODE)."
+              }
+              $compiler = $compilerCandidates |
+                  Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+                  Select-Object -First 1
+          }
+          if (-not $compiler) {
+              throw 'ISCC.exe was not found after installing Inno Setup.'
+          }
+
+          Add-Content -Path $env:GITHUB_ENV -Value "INNO_SETUP_COMPILER=$compiler"
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $installerScript = Join-Path $env:GITHUB_WORKSPACE 'installer\WinVCam.iss'
+          & $env:INNO_SETUP_COMPILER $installerScript
+          if ($LASTEXITCODE -ne 0) {
+              throw "Inno Setup failed with exit code $LASTEXITCODE."
+          }
+
+          $installerPath = Join-Path $env:GITHUB_WORKSPACE 'dist\installer\WinVCam-Setup.exe'
+          if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+              throw 'Inno Setup completed without producing WinVCam-Setup.exe.'
+          }
+
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
@@ -148,4 +227,11 @@ jobs:
           path: |
             build/bin/*
             scripts/*
+          if-no-files-found: error
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinVCam-Setup
+          path: dist/installer/WinVCam-Setup.exe
           if-no-files-found: error
