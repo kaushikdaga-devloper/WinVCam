@@ -1,3 +1,4 @@
 /build/
+/.vcpkg-binary-cache/
 /vcpkg_installed/
 /third_party/VCamSample/
