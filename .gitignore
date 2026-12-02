@@ -2,4 +2,5 @@
 /.vcpkg-binary-cache/
 /vcpkg_installed/
 /third_party/VCamSample/
+/third_party/ffmpeg/
 /dist/

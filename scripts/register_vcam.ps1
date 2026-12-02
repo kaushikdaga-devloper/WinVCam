@@ -1,11 +1,15 @@
 #Requires -RunAsAdministrator
 
 param(
-    [string]$BuildDirectory = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\build'))
+    [string]$BuildDirectory = (Join-Path $PSScriptRoot '..\build')
 )
 
 $ErrorActionPreference = 'Stop'
-$buildPath = [System.IO.Path]::GetFullPath($BuildDirectory)
+$buildPathInput = $BuildDirectory
+if (-not [System.IO.Path]::IsPathRooted($buildPathInput)) {
+    $buildPathInput = Join-Path $PSScriptRoot $buildPathInput
+}
+$buildPath = (Resolve-Path -LiteralPath $buildPathInput).Path
 $sourceDll = Join-Path $buildPath 'bin\VCamSource.dll'
 $installDirectory = Join-Path $env:ProgramData 'WinVCam'
 $installedDll = Join-Path $installDirectory 'VCamSource.dll'

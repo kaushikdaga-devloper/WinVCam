@@ -21,9 +21,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_path(WIL_INCLUDE_DIR NAMES wil/result.h REQUIRED)
 find_path(CPPWINRT_INCLUDE_DIR NAMES winrt/base.h REQUIRED)
+find_path(STB_INCLUDE_DIR NAMES stb_image.h REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 
 set(VCAM_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vcam_source")
+set(FFMPEG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg")
 
 add_library(VCamSource SHARED
     "${VCAM_SOURCE_DIR}/Activator.cpp"
@@ -90,6 +92,8 @@ endforeach()
 
 add_executable(WinVCam WIN32
     "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/sources/ImageSource.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/sources/VideoFileSource.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/resources/resources.rc"
 )
 
@@ -97,6 +101,8 @@ target_include_directories(WinVCam PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/shared"
     "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/resources"
+    "${FFMPEG_ROOT}/include"
+    "${STB_INCLUDE_DIR}"
 )
 
 target_compile_definitions(WinVCam PRIVATE
@@ -121,6 +127,22 @@ target_link_libraries(WinVCam PRIVATE
     comdlg32
     user32
     gdi32
+    "${FFMPEG_ROOT}/lib/avformat.lib"
+    "${FFMPEG_ROOT}/lib/avcodec.lib"
+    "${FFMPEG_ROOT}/lib/avutil.lib"
+    "${FFMPEG_ROOT}/lib/swscale.lib"
+)
+
+file(GLOB FFMPEG_RUNTIME_DLLS "${FFMPEG_ROOT}/bin/*.dll")
+if(NOT FFMPEG_RUNTIME_DLLS)
+    message(FATAL_ERROR "No FFmpeg runtime DLLs were found in ${FFMPEG_ROOT}/bin.")
+endif()
+
+add_custom_command(TARGET WinVCam POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${FFMPEG_RUNTIME_DLLS}
+        "$<TARGET_FILE_DIR:WinVCam>"
+    COMMENT "Copying FFmpeg runtime DLLs beside WinVCam.exe"
 )
 
 set_target_properties(WinVCam PROPERTIES

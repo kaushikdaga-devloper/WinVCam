@@ -25,6 +25,115 @@ jobs:
         shell: pwsh
         run: New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force | Out-Null
 
+      - name: Cache FFmpeg binaries
+        uses: actions/cache@v4
+        with:
+          path: third_party/ffmpeg
+          key: ffmpeg-win64-gpl-shared-v1
+
+      - name: Download FFmpeg binaries
+        shell: pwsh
+        run: |
+          $ffmpegDirectory = Join-Path $env:GITHUB_WORKSPACE 'third_party\ffmpeg'
+          $requiredHeader = Join-Path $ffmpegDirectory 'include\libavcodec\avcodec.h'
+          if (-not (Test-Path -LiteralPath $requiredHeader -PathType Leaf)) {
+              $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64-gpl-shared.zip'
+              $extractDirectory = Join-Path $env:RUNNER_TEMP 'ffmpeg-win64-gpl-shared'
+              Invoke-WebRequest `
+                  -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip' `
+                  -OutFile $archive
+              Expand-Archive -LiteralPath $archive -DestinationPath $extractDirectory -Force
+
+              $packageDirectory = Get-ChildItem -LiteralPath $extractDirectory -Directory |
+                  Where-Object {
+                      (Test-Path -LiteralPath (Join-Path $_.FullName 'include\libavcodec\avcodec.h')) -and
+                      (Test-Path -LiteralPath (Join-Path $_.FullName 'bin'))
+                  } |
+                  Select-Object -First 1
+              if (-not $packageDirectory) {
+                  throw 'The downloaded FFmpeg archive did not contain the expected include and bin folders.'
+              }
+
+              if (Test-Path -LiteralPath $ffmpegDirectory) {
+                  Remove-Item -LiteralPath $ffmpegDirectory -Recurse -Force
+              }
+              New-Item -ItemType Directory -Path $ffmpegDirectory -Force | Out-Null
+              Copy-Item -Path (Join-Path $packageDirectory.FullName '*') `
+                  -Destination $ffmpegDirectory -Recurse -Force
+          }
+
+          $libraryDirectory = Join-Path $ffmpegDirectory 'lib'
+          $importLibraries = @('avformat', 'avcodec', 'avutil', 'swscale')
+          $missingLibraries = $importLibraries | Where-Object {
+              -not (Test-Path -LiteralPath (Join-Path $libraryDirectory "$_.lib") -PathType Leaf)
+          }
+          if ($missingLibraries) {
+              $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+              if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+                  throw 'Could not locate vswhere.exe to create MSVC FFmpeg import libraries.'
+              }
+              $visualStudioPath = & $vswhere -latest -products '*' -property installationPath
+              $toolsetRoot = Join-Path $visualStudioPath 'VC\Tools\MSVC'
+              $toolset = Get-ChildItem -LiteralPath $toolsetRoot -Directory |
+                  Sort-Object { [version]$_.Name } -Descending |
+                  Select-Object -First 1
+              if (-not $toolset) {
+                  throw 'Could not locate the MSVC toolset required to create FFmpeg import libraries.'
+              }
+              $toolDirectory = Join-Path $toolset.FullName 'bin\Hostx64\x64'
+              $dumpbin = Join-Path $toolDirectory 'dumpbin.exe'
+              $libraryTool = Join-Path $toolDirectory 'lib.exe'
+              if (-not (Test-Path -LiteralPath $dumpbin -PathType Leaf) -or
+                  -not (Test-Path -LiteralPath $libraryTool -PathType Leaf)) {
+                  throw 'The MSVC x64 export and library tools were not found.'
+              }
+              New-Item -ItemType Directory -Path $libraryDirectory -Force | Out-Null
+
+              foreach ($libraryName in $missingLibraries) {
+                  $runtimeDll = Get-ChildItem -LiteralPath (Join-Path $ffmpegDirectory 'bin') `
+                      -Filter "$libraryName-*.dll" |
+                      Select-Object -First 1
+                  if (-not $runtimeDll) {
+                      throw "Could not find the FFmpeg runtime DLL for '$libraryName'."
+                  }
+                  $exportsOutput = & $dumpbin /nologo /exports $runtimeDll.FullName 2>&1
+                  if ($LASTEXITCODE -ne 0) {
+                      throw "dumpbin failed while reading exports from '$($runtimeDll.Name)'."
+                  }
+                  $exportNames = @()
+                  foreach ($line in $exportsOutput) {
+                      if ($line -match '^\s*\d+\s+\S+\s+\S+\s+([^\s=]+)(?:\s+=.*)?$') {
+                          $exportNames += $Matches[1]
+                      }
+                  }
+                  if ($exportNames.Count -eq 0) {
+                      throw "No named exports were found in '$($runtimeDll.Name)'."
+                  }
+
+                  $definitionPath = Join-Path $env:RUNNER_TEMP "$libraryName.def"
+                  $outputPath = Join-Path $libraryDirectory "$libraryName.lib"
+                  @("LIBRARY $($runtimeDll.Name)", 'EXPORTS') +
+                      ($exportNames | ForEach-Object { "    $_" }) |
+                      Set-Content -LiteralPath $definitionPath -Encoding ASCII
+                  & $libraryTool /nologo "/def:$definitionPath" /machine:x64 "/out:$outputPath"
+                  if ($LASTEXITCODE -ne 0) {
+                      throw "MSVC could not create the '$libraryName.lib' import library."
+                  }
+              }
+          }
+
+          foreach ($requiredPath in @(
+              'include\libavcodec\avcodec.h',
+              'lib\avformat.lib',
+              'lib\avcodec.lib',
+              'lib\avutil.lib',
+              'lib\swscale.lib'
+          )) {
+              if (-not (Test-Path -LiteralPath (Join-Path $ffmpegDirectory $requiredPath) -PathType Leaf)) {
+                  throw "The FFmpeg package is missing required file '$requiredPath'."
+              }
+          }
+
       - name: Configure
         shell: pwsh
         run: cmake -S . -B build -A x64 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"

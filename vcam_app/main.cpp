@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <commdlg.h>
 #include <shellapi.h>
 #include <strsafe.h>
 #include <d3d11.h>
@@ -12,12 +13,17 @@
 
 #include "SharedFrameBuffer.h"
 #include "resource.h"
+#include "sources/ImageSource.h"
+#include "sources/IVideoSource.h"
+#include "sources/VideoFileSource.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -51,6 +57,34 @@ namespace
 			object->Release();
 			object = nullptr;
 		}
+	}
+
+	std::string ToUtf8(const std::wstring& value)
+	{
+		const int required = WideCharToMultiByte(
+			CP_UTF8,
+			WC_ERR_INVALID_CHARS,
+			value.c_str(),
+			-1,
+			nullptr,
+			0,
+			nullptr,
+			nullptr);
+		if (required <= 1)
+			return {};
+		std::string result(static_cast<size_t>(required), '\0');
+		if (WideCharToMultiByte(
+			CP_UTF8,
+			WC_ERR_INVALID_CHARS,
+			value.c_str(),
+			-1,
+			result.data(),
+			required,
+			nullptr,
+			nullptr) == 0)
+			return {};
+		result.resize(static_cast<size_t>(required - 1));
+		return result;
 	}
 
 	class WinVCamApp
@@ -197,6 +231,8 @@ namespace
 
 		void Shutdown() noexcept
 		{
+			_videoSource.Stop();
+			_imageSource.Stop();
 			StopCamera(false);
 			if (_trayInstalled)
 			{
@@ -433,6 +469,131 @@ namespace
 			if (!_compositorTexture || !_d3dContext)
 				return;
 
+			if (!CopyScaledSource())
+				GenerateTestPattern();
+
+			const UINT stride = _compositorWidth * 4;
+			_d3dContext->UpdateSubresource(
+				_compositorTexture,
+				0,
+				nullptr,
+				_pixels.data(),
+				stride,
+				0);
+
+			if (_live)
+			{
+				auto hr = _frameBuffer.WriteFrame(
+					_pixels.data(),
+					static_cast<LONG>(_compositorWidth),
+					static_cast<LONG>(_compositorHeight),
+					static_cast<LONG>(stride));
+				if (FAILED(hr))
+					SetError("Write shared camera frame", hr);
+			}
+		}
+
+		bool CopyScaledSource()
+		{
+			if (!_activeSource || !_activeSource->IsActive())
+				return false;
+
+			std::vector<std::uint8_t> source;
+			UINT sourceWidth = 0;
+			UINT sourceHeight = 0;
+			UINT sourceStride = 0;
+			if (!_activeSource->CopyLatestFrameBgra(
+				source,
+				sourceWidth,
+				sourceHeight,
+				sourceStride) ||
+				sourceWidth == 0 ||
+				sourceHeight == 0 ||
+				sourceStride < static_cast<std::size_t>(sourceWidth) * 4 ||
+				source.size() < static_cast<std::size_t>(sourceStride) * sourceHeight)
+				return false;
+
+			for (size_t offset = 0; offset < _pixels.size(); offset += 4)
+			{
+				_pixels[offset] = 0;
+				_pixels[offset + 1] = 0;
+				_pixels[offset + 2] = 0;
+				_pixels[offset + 3] = 255;
+			}
+
+			double cropLeft = 0.0;
+			double cropTop = 0.0;
+			double cropWidth = sourceWidth;
+			double cropHeight = sourceHeight;
+			double destinationWidth = _compositorWidth;
+			double destinationHeight = _compositorHeight;
+			double destinationLeft = 0.0;
+			double destinationTop = 0.0;
+
+			if (_fitSource)
+			{
+				const double scale = std::min(
+					static_cast<double>(_compositorWidth) / sourceWidth,
+					static_cast<double>(_compositorHeight) / sourceHeight);
+				destinationWidth = sourceWidth * scale;
+				destinationHeight = sourceHeight * scale;
+				destinationLeft = (_compositorWidth - destinationWidth) * 0.5;
+				destinationTop = (_compositorHeight - destinationHeight) * 0.5;
+			}
+			else
+			{
+				const double sourceAspect = static_cast<double>(sourceWidth) / sourceHeight;
+				const double outputAspect = static_cast<double>(_compositorWidth) / _compositorHeight;
+				if (sourceAspect > outputAspect)
+				{
+					cropWidth = sourceHeight * outputAspect;
+					cropLeft = (sourceWidth - cropWidth) * 0.5;
+				}
+				else
+				{
+					cropHeight = sourceWidth / outputAspect;
+					cropTop = (sourceHeight - cropHeight) * 0.5;
+				}
+			}
+
+			const auto firstX = static_cast<UINT>(std::max(0.0, std::ceil(destinationLeft)));
+			const auto firstY = static_cast<UINT>(std::max(0.0, std::ceil(destinationTop)));
+			const auto lastX = static_cast<UINT>(std::min<double>(
+				_compositorWidth,
+				std::ceil(destinationLeft + destinationWidth)));
+			const auto lastY = static_cast<UINT>(std::min<double>(
+				_compositorHeight,
+				std::ceil(destinationTop + destinationHeight)));
+
+			for (UINT y = firstY; y < lastY; ++y)
+			{
+				const auto sourceY = std::min<UINT>(
+					sourceHeight - 1,
+					static_cast<UINT>(cropTop +
+						((static_cast<double>(y) + 0.5 - destinationTop) /
+							destinationHeight) * cropHeight));
+				for (UINT x = firstX; x < lastX; ++x)
+				{
+					auto sourceX = std::min<UINT>(
+						sourceWidth - 1,
+						static_cast<UINT>(cropLeft +
+							((static_cast<double>(x) + 0.5 - destinationLeft) /
+								destinationWidth) * cropWidth));
+					if (_mirrorFlip)
+						sourceX = sourceWidth - sourceX - 1;
+					const auto* input = source.data() +
+						static_cast<size_t>(sourceY) * sourceStride +
+						static_cast<size_t>(sourceX) * 4;
+					auto* output = _pixels.data() +
+						(static_cast<size_t>(y) * _compositorWidth + x) * 4;
+					std::memcpy(output, input, 4);
+				}
+			}
+			return true;
+		}
+
+		void GenerateTestPattern()
+		{
 			static constexpr BYTE bars[7][3] = {
 				{ 235, 235, 235 },
 				{ 0, 210, 235 },
@@ -476,26 +637,6 @@ namespace
 			}
 			_scrollOffset = (_scrollOffset + 4) % _compositorWidth;
 			++_frameNumber;
-
-			const UINT stride = _compositorWidth * 4;
-			_d3dContext->UpdateSubresource(
-				_compositorTexture,
-				0,
-				nullptr,
-				_pixels.data(),
-				stride,
-				0);
-
-			if (_live)
-			{
-				auto hr = _frameBuffer.WriteFrame(
-					_pixels.data(),
-					static_cast<LONG>(_compositorWidth),
-					static_cast<LONG>(_compositorHeight),
-					static_cast<LONG>(stride));
-				if (FAILED(hr))
-					SetError("Write shared camera frame", hr);
-			}
 		}
 
 		void RenderFrame()
@@ -542,18 +683,16 @@ namespace
 			if (ImGui::Combo("Resolution", &selectedResolution, resolutions, 2))
 				ChangeResolution(selectedResolution);
 			ImGui::SameLine();
-			if (ImGui::Button(_fitPreview ? "Fit" : "Fill"))
-				_fitPreview = !_fitPreview;
+			if (ImGui::Button(_fitSource ? "Fit" : "Fill"))
+				_fitSource = !_fitSource;
 			ImGui::SameLine();
 			ImGui::Checkbox("Mirror Flip", &_mirrorFlip);
-			if (!_error.empty())
-			{
-				ImGui::SameLine();
-				ImGui::TextColored(ImVec4(1.0f, 0.38f, 0.35f, 1.0f), "%s", _error.c_str());
-			}
+			const auto statusError = CurrentError();
+			if (!statusError.empty())
+				ImGui::TextColored(ImVec4(1.0f, 0.38f, 0.35f, 1.0f), "%s", statusError.c_str());
 
 			auto available = ImGui::GetContentRegionAvail();
-			const float tabsHeight = 105.0f;
+			const float tabsHeight = 155.0f;
 			const float previewHeight = std::max(80.0f, available.y - tabsHeight);
 			ImGui::BeginChild("PreviewStage", ImVec2(0, previewHeight));
 			DrawPreview();
@@ -563,12 +702,95 @@ namespace
 			{
 				if (ImGui::BeginTabItem("Photo"))
 				{
-					ImGui::TextDisabled("Photo input controls will be connected in Stage 3.");
+					if (ImGui::Button("Browse Photo"))
+						ChoosePhoto();
+					ImGui::SameLine();
+					if (ImGui::Button("Clear / Return to Test Pattern"))
+						ClearPhoto();
+
+					const auto& photoPath = _imageSource.GetPath();
+					if (!photoPath.empty())
+					{
+						const auto pathUtf8 = ToUtf8(photoPath);
+						ImGui::TextWrapped("Loaded: %s", pathUtf8.c_str());
+						ImGui::Text(
+							"Dimensions: %u x %u",
+							_imageSource.GetWidth(),
+							_imageSource.GetHeight());
+					}
+					else
+						ImGui::TextDisabled("No photo loaded.");
 					ImGui::EndTabItem();
 				}
 				if (ImGui::BeginTabItem("Video (Loop)"))
 				{
-					ImGui::TextDisabled("Looping video input controls will be connected in Stage 3.");
+					if (ImGui::Button("Browse Video"))
+						ChooseVideo();
+					ImGui::SameLine();
+					const auto videoPath = _videoSource.GetPath();
+					const bool hasVideo = !videoPath.empty();
+					if (hasVideo)
+					{
+						if (ImGui::Button(_videoSource.IsPlaying() ? "Pause" : "Play"))
+						{
+							if (_videoSource.IsPlaying())
+								_videoSource.SetPaused(true);
+							else
+							{
+								const auto hr = _videoSource.Start();
+								if (FAILED(hr))
+									SetError("Start video playback", hr);
+								else
+									_activeSource = &_videoSource;
+							}
+						}
+						ImGui::SameLine();
+						bool looping = _videoSource.IsLooping();
+						if (ImGui::Checkbox("Loop", &looping))
+						{
+							_videoSource.SetLoop(looping);
+							if (looping && _videoSource.IsFinished())
+							{
+								const auto hr = _videoSource.Start();
+								if (FAILED(hr))
+									SetError("Restart video playback", hr);
+							}
+						}
+						ImGui::SameLine();
+						if (ImGui::Button("Clear"))
+							ClearVideo();
+
+						const auto pathUtf8 = ToUtf8(videoPath);
+						ImGui::TextWrapped("Loaded: %s", pathUtf8.c_str());
+						ImGui::Text(
+							"Dimensions: %u x %u",
+							_videoSource.GetWidth(),
+							_videoSource.GetHeight());
+						const double duration = _videoSource.GetDurationSeconds();
+						if (duration > 0.0)
+						{
+							float position = static_cast<float>(
+								std::clamp(_videoSource.GetPositionSeconds(), 0.0, duration));
+							ImGui::SetNextItemWidth(-1.0f);
+							if (ImGui::SliderFloat(
+								"##VideoScrubber",
+								&position,
+								0.0f,
+								static_cast<float>(duration),
+								""))
+								_videoSource.Seek(position);
+							const auto timestamp = FormatTimestamp(position) +
+								" / " + FormatTimestamp(duration);
+							ImGui::Text("%s", timestamp.c_str());
+						}
+						else
+							ImGui::TextDisabled("Preparing video...");
+					}
+					else
+					{
+						ImGui::SameLine();
+						ImGui::TextDisabled("No video loaded.");
+					}
 					ImGui::EndTabItem();
 				}
 				if (ImGui::BeginTabItem("Screen / Window"))
@@ -578,7 +800,7 @@ namespace
 				}
 				if (ImGui::BeginTabItem("Media Link"))
 				{
-					ImGui::TextDisabled("Media URL controls will be connected in Stage 3.");
+					ImGui::TextDisabled("Media URL controls will be connected in Stage 4.");
 					ImGui::EndTabItem();
 				}
 				ImGui::EndTabBar();
@@ -599,35 +821,136 @@ namespace
 			ImVec2 imageSize = area;
 			ImVec2 uv0(0.0f, 0.0f);
 			ImVec2 uv1(1.0f, 1.0f);
-			if (_fitPreview)
-			{
-				if (area.x / std::max(area.y, 1.0f) > aspect)
-					imageSize.x = area.y * aspect;
-				else
-					imageSize.y = area.x / aspect;
-			}
+			if (area.x / std::max(area.y, 1.0f) > aspect)
+				imageSize.x = area.y * aspect;
 			else
-			{
-				const float areaAspect = area.x / std::max(area.y, 1.0f);
-				if (areaAspect > aspect)
-				{
-					const float crop = (1.0f - aspect / areaAspect) * 0.5f;
-					uv0.y = crop;
-					uv1.y = 1.0f - crop;
-				}
-				else
-				{
-					const float crop = (1.0f - areaAspect / aspect) * 0.5f;
-					uv0.x = crop;
-					uv1.x = 1.0f - crop;
-				}
-			}
+				imageSize.y = area.x / aspect;
 
 			const ImVec2 start = ImGui::GetCursorScreenPos();
 			const ImVec2 offset((area.x - imageSize.x) * 0.5f, (area.y - imageSize.y) * 0.5f);
 			ImGui::SetCursorScreenPos(ImVec2(start.x + offset.x, start.y + offset.y));
 			const auto textureId = reinterpret_cast<ImTextureID>(_compositorView);
 			ImGui::Image(textureId, imageSize, uv0, uv1);
+		}
+
+		bool OpenMediaFile(const wchar_t* title, const wchar_t* filter, std::wstring& path)
+		{
+			std::array<wchar_t, 32768> selectedPath{};
+			OPENFILENAMEW dialog{};
+			dialog.lStructSize = sizeof(dialog);
+			dialog.hwndOwner = _window;
+			dialog.lpstrFilter = filter;
+			dialog.lpstrFile = selectedPath.data();
+			dialog.nMaxFile = static_cast<DWORD>(selectedPath.size());
+			dialog.lpstrTitle = title;
+			dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+			if (GetOpenFileNameW(&dialog))
+			{
+				path.assign(selectedPath.data());
+				return true;
+			}
+
+			const DWORD error = CommDlgExtendedError();
+			if (error != 0)
+				SetError("Open media file dialog", HRESULT_FROM_WIN32(error));
+			return false;
+		}
+
+		void ChoosePhoto()
+		{
+			static constexpr wchar_t filter[] =
+				L"Image files (*.png;*.jpg;*.jpeg;*.bmp;*.webp)\0"
+				L"*.png;*.jpg;*.jpeg;*.bmp;*.webp\0"
+				L"All files (*.*)\0*.*\0\0";
+			std::wstring path;
+			if (!OpenMediaFile(L"Choose a photo", filter, path))
+				return;
+
+			_videoSource.Stop();
+			_activeSource = nullptr;
+			_error.clear();
+			const auto hr = _imageSource.Load(path);
+			if (FAILED(hr))
+			{
+				_error = _imageSource.GetLastError();
+				if (_error.empty())
+					SetError("Load photo", hr);
+				return;
+			}
+			_activeSource = &_imageSource;
+		}
+
+		void ChooseVideo()
+		{
+			static constexpr wchar_t filter[] =
+				L"Video files (*.mp4;*.mkv;*.mov;*.avi;*.webm)\0"
+				L"*.mp4;*.mkv;*.mov;*.avi;*.webm\0"
+				L"All files (*.*)\0*.*\0\0";
+			std::wstring path;
+			if (!OpenMediaFile(L"Choose a video", filter, path))
+				return;
+
+			_imageSource.Stop();
+			_activeSource = nullptr;
+			_error.clear();
+			auto hr = _videoSource.Load(path);
+			if (FAILED(hr))
+			{
+				_error = _videoSource.GetLastError();
+				if (_error.empty())
+					SetError("Load video", hr);
+				return;
+			}
+			hr = _videoSource.Start();
+			if (FAILED(hr))
+			{
+				_error = _videoSource.GetLastError();
+				if (_error.empty())
+					SetError("Start video playback", hr);
+				return;
+			}
+			_activeSource = &_videoSource;
+		}
+
+		void ClearPhoto()
+		{
+			_imageSource.Clear();
+			if (_activeSource == &_imageSource)
+				_activeSource = nullptr;
+			_error.clear();
+		}
+
+		void ClearVideo()
+		{
+			_videoSource.Clear();
+			if (_activeSource == &_videoSource)
+				_activeSource = nullptr;
+			_error.clear();
+		}
+
+		std::string CurrentError() const
+		{
+			if (!_error.empty())
+				return _error;
+			if (_activeSource == &_videoSource)
+				return _videoSource.GetLastError();
+			if (_activeSource == &_imageSource)
+				return _imageSource.GetLastError();
+			return {};
+		}
+
+		static std::string FormatTimestamp(double seconds)
+		{
+			const auto totalSeconds = static_cast<unsigned long long>(
+				std::max(0.0, std::floor(seconds)));
+			char timestamp[32]{};
+			std::snprintf(
+				timestamp,
+				sizeof(timestamp),
+				"%02llu:%02llu",
+				totalSeconds / 60,
+				totalSeconds % 60);
+			return timestamp;
 		}
 
 		void ChangeResolution(int resolutionIndex)
@@ -841,6 +1164,9 @@ namespace
 		ID3D11ShaderResourceView* _compositorView = nullptr;
 		IMFVirtualCamera* _camera = nullptr;
 		winvcam::SharedFrameBuffer _frameBuffer;
+		ImageSource _imageSource;
+		VideoFileSource _videoSource;
+		IVideoSource* _activeSource = nullptr;
 		std::vector<BYTE> _pixels;
 		std::string _error;
 		UINT _compositorWidth = 0;
@@ -848,7 +1174,7 @@ namespace
 		UINT _scrollOffset = 0;
 		UINT _frameNumber = 0;
 		int _resolutionIndex = 0;
-		bool _fitPreview = true;
+		bool _fitSource = true;
 		bool _mirrorFlip = false;
 		bool _live = false;
 		bool _trayInstalled = false;
