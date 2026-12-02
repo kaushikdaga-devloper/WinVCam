@@ -5,7 +5,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
         CACHE STRING "vcpkg toolchain file")
 endif()
 
-project(WinVCamStage1 LANGUAGES CXX RC)
+project(WinVCam LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT MSVC)
     message(FATAL_ERROR "WinVCam requires the x64 MSVC toolchain on Windows.")
@@ -21,6 +21,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_path(WIL_INCLUDE_DIR NAMES wil/result.h REQUIRED)
 find_path(CPPWINRT_INCLUDE_DIR NAMES winrt/base.h REQUIRED)
+find_package(imgui CONFIG REQUIRED)
 
 set(VCAM_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vcam_source")
 
@@ -84,5 +85,51 @@ foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
         RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/bin"
         LIBRARY_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/bin"
         ARCHIVE_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/lib"
+    )
+endforeach()
+
+add_executable(WinVCam WIN32
+    "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/resources/resources.rc"
+)
+
+target_include_directories(WinVCam PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/resources"
+)
+
+target_compile_definitions(WinVCam PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+
+target_compile_options(WinVCam PRIVATE /W3 /permissive- /sdl /Zc:__cplusplus)
+
+target_link_libraries(WinVCam PRIVATE
+    imgui::imgui
+    mfsensorgroup
+    mfplat
+    mfuuid
+    d3d11
+    dxgi
+    d3dcompiler
+    shell32
+    ole32
+    comdlg32
+    user32
+    gdi32
+)
+
+set_target_properties(WinVCam PROPERTIES
+    OUTPUT_NAME "WinVCam"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    set_target_properties(WinVCam PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/bin"
     )
 endforeach()
