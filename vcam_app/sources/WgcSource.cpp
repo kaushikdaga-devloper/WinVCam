@@ -16,12 +16,11 @@
 #include <string>
 #include <utility>
 
-using namespace winrt;
-using namespace Windows::Foundation;
-using namespace Windows::Graphics;
-using namespace Windows::Graphics::Capture;
-using namespace Windows::Graphics::DirectX;
-using namespace Windows::Graphics::DirectX::Direct3D11;
+using namespace winrt::Windows::Foundation;
+using namespace winrt::Windows::Graphics;
+using namespace winrt::Windows::Graphics::Capture;
+using namespace winrt::Windows::Graphics::DirectX;
+using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 
 struct WgcSource::State
 {
@@ -34,8 +33,8 @@ struct WgcSource::State
 	GraphicsCaptureItem item{ nullptr };
 	Direct3D11CaptureFramePool framePool{ nullptr };
 	GraphicsCaptureSession session{ nullptr };
-	IAsyncOperation<GraphicsCaptureItem> pickerOperation{ nullptr };
-	event_token frameArrivedToken{};
+	winrt::Windows::Foundation::IAsyncOperation<GraphicsCaptureItem> pickerOperation{ nullptr };
+	winrt::event_token frameArrivedToken{};
 	SizeInt32 frameSize{};
 	std::wstring targetName;
 	std::string error;
@@ -101,7 +100,7 @@ HRESULT WgcSource::CreateCaptureDevice(const std::shared_ptr<State>& state)
 	if (FAILED(hr))
 		return hr;
 
-	com_ptr<::IInspectable> inspectable;
+	winrt::com_ptr<::IInspectable> inspectable;
 	hr = CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice.Get(), inspectable.put());
 	if (FAILED(hr))
 		return hr;
@@ -139,7 +138,7 @@ HRESULT WgcSource::Select(HWND parentWindow)
 	try
 	{
 		GraphicsCapturePicker picker;
-		auto* pickerUnknown = reinterpret_cast<IUnknown*>(get_abi(picker));
+		auto* pickerUnknown = reinterpret_cast<IUnknown*>(winrt::get_abi(picker));
 		Microsoft::WRL::ComPtr<IInitializeWithWindow> initializeWithWindow;
 		hr = pickerUnknown->QueryInterface(IID_PPV_ARGS(&initializeWithWindow));
 		if (FAILED(hr))
@@ -151,7 +150,9 @@ HRESULT WgcSource::Select(HWND parentWindow)
 		state->pickerOperation = picker.PickSingleItemAsync();
 		_state = state;
 		state->pickerOperation.Completed(
-			[state](IAsyncOperation<GraphicsCaptureItem> const& operation, AsyncStatus status)
+			[state](
+				winrt::Windows::Foundation::IAsyncOperation<GraphicsCaptureItem> const& operation,
+				AsyncStatus status)
 			{
 				if (state->stopping.load())
 					return;
@@ -176,17 +177,17 @@ HRESULT WgcSource::Select(HWND parentWindow)
 					}
 					WgcSource::StartCapture(state, item);
 				}
-				catch (hresult_error const& error)
+				catch (winrt::hresult_error const& error)
 				{
 					state->selecting.store(false);
-					WgcSource::SetStateError(state, to_string(error.message()));
+					WgcSource::SetStateError(state, winrt::to_string(error.message()));
 				}
 			});
 	}
-	catch (hresult_error const& error)
+	catch (winrt::hresult_error const& error)
 	{
 		state->selecting.store(false);
-		SetStateError(state, to_string(error.message()));
+		SetStateError(state, winrt::to_string(error.message()));
 		_state = state;
 		return error.code();
 	}
@@ -205,9 +206,9 @@ void WgcSource::Stop() noexcept
 		if (state->pickerOperation)
 			state->pickerOperation.Cancel();
 	}
-	catch (hresult_error const& error)
+	catch (winrt::hresult_error const& error)
 	{
-		SetStateError(state, to_string(error.message()));
+		SetStateError(state, winrt::to_string(error.message()));
 	}
 	try
 	{
@@ -218,9 +219,9 @@ void WgcSource::Stop() noexcept
 			{
 				state->framePool.FrameArrived(state->frameArrivedToken);
 			}
-			catch (hresult_error const& error)
+			catch (winrt::hresult_error const& error)
 			{
-				SetStateError(state, to_string(error.message()));
+				SetStateError(state, winrt::to_string(error.message()));
 			}
 			state->frameArrivedRegistered = false;
 		}
@@ -230,9 +231,9 @@ void WgcSource::Stop() noexcept
 			{
 				state->session.Close();
 			}
-			catch (hresult_error const& error)
+			catch (winrt::hresult_error const& error)
 			{
-				SetStateError(state, to_string(error.message()));
+				SetStateError(state, winrt::to_string(error.message()));
 			}
 		}
 		if (state->framePool)
@@ -241,15 +242,15 @@ void WgcSource::Stop() noexcept
 			{
 				state->framePool.Close();
 			}
-			catch (hresult_error const& error)
+			catch (winrt::hresult_error const& error)
 			{
-				SetStateError(state, to_string(error.message()));
+				SetStateError(state, winrt::to_string(error.message()));
 			}
 		}
 	}
-	catch (hresult_error const& error)
+	catch (winrt::hresult_error const& error)
 	{
-		SetStateError(state, to_string(error.message()));
+		SetStateError(state, winrt::to_string(error.message()));
 	}
 }
 
@@ -317,9 +318,9 @@ void WgcSource::SetShowCursor(bool enabled) noexcept
 		if (state->session)
 			state->session.IsCursorCaptureEnabled(enabled);
 	}
-	catch (hresult_error const& error)
+	catch (winrt::hresult_error const& error)
 	{
-		SetStateError(state, to_string(error.message()));
+		SetStateError(state, winrt::to_string(error.message()));
 	}
 }
 
@@ -392,7 +393,9 @@ void WgcSource::StartCapture(
 	state->session = state->framePool.CreateCaptureSession(item);
 	state->session.IsCursorCaptureEnabled(state->showCursor.load());
 	state->frameArrivedToken = state->framePool.FrameArrived(
-		[state](Direct3D11CaptureFramePool const& sender, IInspectable const&)
+		[state](
+			Direct3D11CaptureFramePool const& sender,
+			winrt::Windows::Foundation::IInspectable const&)
 		{
 			WgcSource::OnFrameArrived(state, sender);
 		});
@@ -531,10 +534,10 @@ void WgcSource::OnFrameArrived(
 		}
 		state->active.store(true);
 	}
-	catch (hresult_error const& error)
+	catch (winrt::hresult_error const& error)
 	{
 		if (!state->stopping.load())
-			SetStateError(state, to_string(error.message()));
+			SetStateError(state, winrt::to_string(error.message()));
 	}
 	catch (std::bad_alloc const&)
 	{
