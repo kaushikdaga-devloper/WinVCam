@@ -64,7 +64,6 @@ target_link_libraries(VCamSource PRIVATE
     mf
     mfplat
     mfsensorgroup
-    mfvirtualcamera
     mfuuid
     ole32
     runtimeobject
