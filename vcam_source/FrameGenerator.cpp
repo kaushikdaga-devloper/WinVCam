@@ -5,6 +5,8 @@
 #include "MFTools.h"
 #include "FrameGenerator.h"
 
+#include <utility>
+
 HRESULT FrameGenerator::EnsureRenderTarget(UINT width, UINT height)
 {
 	if (!HasD3DManager())
@@ -39,6 +41,8 @@ HRESULT FrameGenerator::SetD3DManager(IUnknown* manager, UINT width, UINT height
 	RETURN_HR_IF_NULL(E_POINTER, manager);
 	RETURN_HR_IF(E_INVALIDARG, !width || !height);
 
+	_sharedFrameBitmap.reset();
+	_sharedFrameSequence = -1;
 	RETURN_IF_FAILED(manager->QueryInterface(&_dxgiManager));
 	RETURN_IF_FAILED(_dxgiManager->OpenDeviceHandle(&_deviceHandle));
 
@@ -135,19 +139,31 @@ HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** 
 			WINTRACE(L"FrameGenerator shared memory open failed: 0x%08X", hr);
 	}
 
-	wil::com_ptr_nothrow<ID2D1Bitmap> frameBitmap;
+	ID2D1Bitmap* frameBitmap = nullptr;
 	{
 		winvcam::SharedFrameReadLease frame;
 		if (_sharedFrameBuffer.TryAcquireLatestFrame(frame) && frame.IsFresh())
 		{
-			auto properties = D2D1::BitmapProperties(
-				D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
-			RETURN_IF_FAILED(_renderTarget->CreateBitmap(
-				D2D1::SizeU(frame.Width(), frame.Height()),
-				frame.Pixels(),
-				frame.Stride(),
-				properties,
-				&frameBitmap));
+			if (!_sharedFrameBitmap || frame.Sequence() != _sharedFrameSequence)
+			{
+				wil::com_ptr_nothrow<ID2D1Bitmap> updatedFrame;
+				auto properties = D2D1::BitmapProperties(
+					D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+				RETURN_IF_FAILED(_renderTarget->CreateBitmap(
+					D2D1::SizeU(frame.Width(), frame.Height()),
+					frame.Pixels(),
+					frame.Stride(),
+					properties,
+					&updatedFrame));
+				_sharedFrameBitmap = std::move(updatedFrame);
+				_sharedFrameSequence = frame.Sequence();
+			}
+			frameBitmap = _sharedFrameBitmap.get();
+		}
+		else
+		{
+			_sharedFrameBitmap.reset();
+			_sharedFrameSequence = -1;
 		}
 	}
 
@@ -168,7 +184,7 @@ HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** 
 			(_height + drawHeight) / 2.0f
 		};
 		_renderTarget->DrawBitmap(
-			frameBitmap.get(),
+			frameBitmap,
 			&destination,
 			1.0f,
 			D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,

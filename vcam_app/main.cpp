@@ -89,6 +89,24 @@ namespace
 		return result;
 	}
 
+	void ActivateExistingInstance() noexcept
+	{
+		HWND window = nullptr;
+		for (int attempt = 0; attempt < 20 && !window; ++attempt)
+		{
+			window = FindWindowW(WindowClassName, WindowTitle);
+			if (!window)
+				Sleep(50);
+		}
+		if (!window)
+			return;
+
+		ShowWindow(window, SW_RESTORE);
+		BringWindowToTop(window);
+		SetForegroundWindow(window);
+		FlashWindow(window, TRUE);
+	}
+
 	class WinVCamApp
 	{
 	public:
@@ -212,14 +230,21 @@ namespace
 				if (!running)
 					break;
 
+				const bool windowVisible = _window && IsWindowVisible(_window);
+				if (!windowVisible && !_live)
+				{
+					WaitMessage();
+					nextFrame = std::chrono::steady_clock::now();
+					continue;
+				}
+
 				auto now = std::chrono::steady_clock::now();
 				if (now >= nextFrame)
 				{
 					UpdateCompositor();
-					RenderFrame();
-					nextFrame += FrameInterval;
-					if (nextFrame < now)
-						nextFrame = now + FrameInterval;
+					if (windowVisible)
+						RenderFrame();
+					nextFrame = now + FrameInterval;
 				}
 				else
 				{
@@ -233,11 +258,18 @@ namespace
 
 		void Shutdown() noexcept
 		{
+			if (_activeSource)
+				_activeSource->Stop();
 			_urlSource.Stop();
 			_wgcSource.Stop();
 			_videoSource.Stop();
 			_imageSource.Stop();
 			StopCamera(false);
+			if (_mfStarted)
+			{
+				MFShutdown();
+				_mfStarted = false;
+			}
 			if (_trayInstalled)
 			{
 				NOTIFYICONDATAW data{};
@@ -280,11 +312,6 @@ namespace
 			_largeIcon = nullptr;
 			_smallIcon = nullptr;
 
-			if (_mfStarted)
-			{
-				MFShutdown();
-				_mfStarted = false;
-			}
 			if (_comInitialized)
 			{
 				CoUninitialize();
@@ -335,7 +362,10 @@ namespace
 				}
 				return 0;
 			case WM_CLOSE:
-				ShowWindow(_window, SW_HIDE);
+				if (_closeToTray)
+					ShowWindow(_window, SW_HIDE);
+				else
+					PostQuitMessage(0);
 				return 0;
 			case WM_COMMAND:
 				HandleMenuCommand(LOWORD(wParam));
@@ -465,6 +495,16 @@ namespace
 			_compositorWidth = width;
 			_compositorHeight = height;
 			_pixels.resize(static_cast<size_t>(width) * height * 4);
+			_blankRow.resize(static_cast<size_t>(width) * 4);
+			for (size_t offset = 0; offset < _blankRow.size(); offset += 4)
+			{
+				_blankRow[offset] = 0;
+				_blankRow[offset + 1] = 0;
+				_blankRow[offset + 2] = 0;
+				_blankRow[offset + 3] = 255;
+			}
+			_patternRows.resize(static_cast<size_t>(width) * 3 * 4);
+			_compositorDirty = true;
 			return S_OK;
 		}
 
@@ -473,27 +513,59 @@ namespace
 			if (!_compositorTexture || !_d3dContext)
 				return;
 
-			if (!CopyScaledSource())
-				GenerateTestPattern();
+			const bool sourceActive = _activeSource && _activeSource->IsActive();
+			const auto sourceSequence = sourceActive
+				? _activeSource->GetFrameSequence()
+				: 0;
+			const bool needsUpdate = _compositorDirty ||
+				!_hasCompositorFrame ||
+				!sourceActive ||
+				_activeSource != _lastRenderedSource ||
+				sourceSequence != _lastRenderedSequence;
+			if (needsUpdate)
+			{
+				const bool copiedSource = CopyScaledSource();
+				if (!copiedSource)
+					GenerateTestPattern();
 
-			const UINT stride = _compositorWidth * 4;
-			_d3dContext->UpdateSubresource(
-				_compositorTexture,
-				0,
-				nullptr,
-				_pixels.data(),
-				stride,
-				0);
+				_d3dContext->UpdateSubresource(
+					_compositorTexture,
+					0,
+					nullptr,
+					_pixels.data(),
+					_compositorWidth * 4,
+					0);
+				_compositorDirty = false;
+				_hasCompositorFrame = true;
+				_lastRenderedSource = copiedSource ? _activeSource : nullptr;
+				_lastRenderedSequence = copiedSource ? sourceSequence : 0;
+				_frameNeedsPublish = true;
+			}
 
 			if (_live)
 			{
-				auto hr = _frameBuffer.WriteFrame(
-					_pixels.data(),
-					static_cast<LONG>(_compositorWidth),
-					static_cast<LONG>(_compositorHeight),
-					static_cast<LONG>(stride));
-				if (FAILED(hr))
-					SetError("Write shared camera frame", hr);
+				HRESULT hr = S_OK;
+				if (_frameNeedsPublish)
+				{
+					hr = _frameBuffer.WriteFrame(
+						_pixels.data(),
+						static_cast<LONG>(_compositorWidth),
+						static_cast<LONG>(_compositorHeight),
+						static_cast<LONG>(_compositorWidth * 4));
+					if (SUCCEEDED(hr))
+						_frameNeedsPublish = false;
+					else
+						SetError("Write shared camera frame", hr);
+				}
+				else
+				{
+					hr = _frameBuffer.Heartbeat();
+					if (FAILED(hr))
+					{
+						_frameNeedsPublish = true;
+						SetError("Update shared camera heartbeat", hr);
+					}
+				}
 			}
 		}
 
@@ -502,7 +574,7 @@ namespace
 			if (!_activeSource || !_activeSource->IsActive())
 				return false;
 
-			std::vector<std::uint8_t> source;
+			auto& source = _sourcePixels;
 			UINT sourceWidth = 0;
 			UINT sourceHeight = 0;
 			UINT sourceStride = 0;
@@ -517,12 +589,19 @@ namespace
 				source.size() < static_cast<std::size_t>(sourceStride) * sourceHeight)
 				return false;
 
-			for (size_t offset = 0; offset < _pixels.size(); offset += 4)
+			if (!_mirrorFlip &&
+				sourceWidth == _compositorWidth &&
+				sourceHeight == _compositorHeight)
 			{
-				_pixels[offset] = 0;
-				_pixels[offset + 1] = 0;
-				_pixels[offset + 2] = 0;
-				_pixels[offset + 3] = 255;
+				const auto rowBytes = static_cast<size_t>(_compositorWidth) * 4;
+				for (UINT row = 0; row < _compositorHeight; ++row)
+				{
+					std::memcpy(
+						_pixels.data() + static_cast<size_t>(row) * rowBytes,
+						source.data() + static_cast<size_t>(row) * sourceStride,
+						rowBytes);
+				}
+				return true;
 			}
 
 			double cropLeft = 0.0;
@@ -569,20 +648,41 @@ namespace
 				_compositorHeight,
 				std::ceil(destinationTop + destinationHeight)));
 
+			if (firstX != 0 || lastX != _compositorWidth ||
+				firstY != 0 || lastY != _compositorHeight)
+			{
+				const auto rowBytes = static_cast<size_t>(_compositorWidth) * 4;
+				for (UINT row = 0; row < _compositorHeight; ++row)
+				{
+					std::memcpy(
+						_pixels.data() + static_cast<size_t>(row) * rowBytes,
+						_blankRow.data(),
+						rowBytes);
+				}
+			}
+
+			constexpr std::int64_t FixedPointScale = 1ll << 16;
+			const auto cropLeftFixed = static_cast<std::int64_t>(cropLeft * FixedPointScale);
+			const auto cropTopFixed = static_cast<std::int64_t>(cropTop * FixedPointScale);
+			const auto sourceStepX = static_cast<std::int64_t>(
+				cropWidth * FixedPointScale / destinationWidth);
+			const auto sourceStepY = static_cast<std::int64_t>(
+				cropHeight * FixedPointScale / destinationHeight);
+			const auto sourceMaxX = static_cast<std::int64_t>(sourceWidth - 1) * FixedPointScale;
+			const auto sourceMaxY = static_cast<std::int64_t>(sourceHeight - 1) * FixedPointScale;
+
 			for (UINT y = firstY; y < lastY; ++y)
 			{
-				const auto sourceY = std::min<UINT>(
-					sourceHeight - 1,
-					static_cast<UINT>(cropTop +
-						((static_cast<double>(y) + 0.5 - destinationTop) /
-							destinationHeight) * cropHeight));
+				auto sourceYFixed = cropTopFixed + static_cast<std::int64_t>(
+					(static_cast<double>(y) + 0.5 - destinationTop) * sourceStepY);
+				sourceYFixed = std::clamp(sourceYFixed, std::int64_t{ 0 }, sourceMaxY);
+				const auto sourceY = static_cast<UINT>(sourceYFixed / FixedPointScale);
+				auto sourceXFixed = cropLeftFixed + static_cast<std::int64_t>(
+					(static_cast<double>(firstX) + 0.5 - destinationLeft) * sourceStepX);
 				for (UINT x = firstX; x < lastX; ++x)
 				{
-					auto sourceX = std::min<UINT>(
-						sourceWidth - 1,
-						static_cast<UINT>(cropLeft +
-							((static_cast<double>(x) + 0.5 - destinationLeft) /
-								destinationWidth) * cropWidth));
+					sourceXFixed = std::clamp(sourceXFixed, std::int64_t{ 0 }, sourceMaxX);
+					auto sourceX = static_cast<UINT>(sourceXFixed / FixedPointScale);
 					if (_mirrorFlip)
 						sourceX = sourceWidth - sourceX - 1;
 					const auto* input = source.data() +
@@ -591,6 +691,7 @@ namespace
 					auto* output = _pixels.data() +
 						(static_cast<size_t>(y) * _compositorWidth + x) * 4;
 					std::memcpy(output, input, 4);
+					sourceXFixed += sourceStepX;
 				}
 			}
 			return true;
@@ -598,6 +699,7 @@ namespace
 
 		void GenerateTestPattern()
 		{
+			_scrollOffset %= _compositorWidth;
 			static constexpr BYTE bars[7][3] = {
 				{ 235, 235, 235 },
 				{ 0, 210, 235 },
@@ -612,31 +714,53 @@ namespace
 			const int indicatorX = static_cast<int>(_compositorWidth) - 42;
 			const int indicatorY = 42;
 			const int radiusSquared = 16 * 16;
-			for (UINT y = 0; y < _compositorHeight; ++y)
+			const UINT rowStride = _compositorWidth * 4;
+			const float tones[] = { 1.0f, 0.48f, 0.16f };
+			for (size_t toneIndex = 0; toneIndex < std::size(tones); ++toneIndex)
 			{
-				const float tone = y < _compositorHeight * 0.70f
-					? 1.0f
-					: (y < _compositorHeight * 0.78f ? 0.48f : 0.16f);
 				for (UINT x = 0; x < _compositorWidth; ++x)
 				{
 					const UINT sourceX = _mirrorFlip ? _compositorWidth - x - 1 : x;
-					const UINT movingX = (sourceX + _scrollOffset) % _compositorWidth;
+					const UINT shiftedX = sourceX + _scrollOffset;
+					const UINT movingX = shiftedX >= _compositorWidth
+						? shiftedX - _compositorWidth
+						: shiftedX;
 					const UINT bar = std::min<UINT>(6, movingX * 7 / _compositorWidth);
-					auto* pixel = _pixels.data() +
-						(static_cast<size_t>(y) * _compositorWidth + x) * 4;
-					pixel[0] = static_cast<BYTE>(bars[bar][0] * tone);
-					pixel[1] = static_cast<BYTE>(bars[bar][1] * tone);
-					pixel[2] = static_cast<BYTE>(bars[bar][2] * tone);
+					auto* pixel = _patternRows.data() +
+						(static_cast<size_t>(toneIndex) * _compositorWidth + x) * 4;
+					pixel[0] = static_cast<BYTE>(bars[bar][0] * tones[toneIndex]);
+					pixel[1] = static_cast<BYTE>(bars[bar][1] * tones[toneIndex]);
+					pixel[2] = static_cast<BYTE>(bars[bar][2] * tones[toneIndex]);
 					pixel[3] = 255;
+				}
+			}
+			for (UINT y = 0; y < _compositorHeight; ++y)
+			{
+				const UINT toneIndex = y < _compositorHeight * 0.70f
+					? 0
+					: (y < _compositorHeight * 0.78f ? 1 : 2);
+				auto* outputRow = _pixels.data() + static_cast<size_t>(y) * rowStride;
+				std::memcpy(
+					outputRow,
+					_patternRows.data() + static_cast<size_t>(toneIndex) * rowStride,
+					rowStride);
 
-					const int dx = static_cast<int>(x) - indicatorX;
-					const int dy = static_cast<int>(y) - indicatorY;
-					if (dx * dx + dy * dy <= radiusSquared)
-					{
-						pixel[0] = 38;
-						pixel[1] = _live ? pulse : 175;
-						pixel[2] = _live ? 70 : 235;
-					}
+				const int dy = static_cast<int>(y) - indicatorY;
+				const int remainingRadius = radiusSquared - dy * dy;
+				if (remainingRadius < 0)
+					continue;
+				const int horizontalRadius = static_cast<int>(std::sqrt(
+					static_cast<float>(remainingRadius)));
+				const int firstX = std::max(0, indicatorX - horizontalRadius);
+				const int lastX = std::min(
+					static_cast<int>(_compositorWidth) - 1,
+					indicatorX + horizontalRadius);
+				for (int x = firstX; x <= lastX; ++x)
+				{
+					auto* pixel = outputRow + static_cast<size_t>(x) * 4;
+					pixel[0] = 38;
+					pixel[1] = _live ? pulse : 175;
+					pixel[2] = _live ? 70 : 235;
 				}
 			}
 			_scrollOffset = (_scrollOffset + 4) % _compositorWidth;
@@ -688,9 +812,18 @@ namespace
 				ChangeResolution(selectedResolution);
 			ImGui::SameLine();
 			if (ImGui::Button(_fitSource ? "Fit" : "Fill"))
+			{
 				_fitSource = !_fitSource;
+				_compositorDirty = true;
+			}
 			ImGui::SameLine();
-			ImGui::Checkbox("Mirror Flip", &_mirrorFlip);
+			if (ImGui::Checkbox("Mirror Flip", &_mirrorFlip))
+				_compositorDirty = true;
+			ImGui::SameLine();
+			if (ImGui::Button("Minimize to Tray"))
+				ShowWindow(_window, SW_HIDE);
+			ImGui::SameLine();
+			ImGui::Checkbox("X minimizes to tray", &_closeToTray);
 			const auto statusError = CurrentError();
 			if (!statusError.empty())
 				ImGui::TextColored(ImVec4(1.0f, 0.38f, 0.35f, 1.0f), "%s", statusError.c_str());
@@ -827,18 +960,30 @@ namespace
 						(ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
 					ImGui::SetNextItemWidth(sliderWidth);
 					if (ImGui::SliderFloat("Crop Left (%)", &_cropLeft, 0.0f, 45.0f, "%.0f%%"))
+					{
 						_wgcSource.SetCrop(_cropLeft, _cropRight, _cropTop, _cropBottom);
+						_compositorDirty = true;
+					}
 					ImGui::SameLine();
 					ImGui::SetNextItemWidth(sliderWidth);
 					if (ImGui::SliderFloat("Crop Right (%)", &_cropRight, 0.0f, 45.0f, "%.0f%%"))
+					{
 						_wgcSource.SetCrop(_cropLeft, _cropRight, _cropTop, _cropBottom);
+						_compositorDirty = true;
+					}
 					ImGui::SetNextItemWidth(sliderWidth);
 					if (ImGui::SliderFloat("Crop Top (%)", &_cropTop, 0.0f, 45.0f, "%.0f%%"))
+					{
 						_wgcSource.SetCrop(_cropLeft, _cropRight, _cropTop, _cropBottom);
+						_compositorDirty = true;
+					}
 					ImGui::SameLine();
 					ImGui::SetNextItemWidth(sliderWidth);
 					if (ImGui::SliderFloat("Crop Bottom (%)", &_cropBottom, 0.0f, 45.0f, "%.0f%%"))
+					{
 						_wgcSource.SetCrop(_cropLeft, _cropRight, _cropTop, _cropBottom);
+						_compositorDirty = true;
+					}
 					ImGui::EndTabItem();
 				}
 				if (ImGui::BeginTabItem("Media Link"))
@@ -1125,12 +1270,14 @@ namespace
 
 			_camera = camera;
 			_live = true;
+			_frameNeedsPublish = true;
 			UpdateTrayIcon();
 		}
 
 		void StopCamera(bool reportFailure)
 		{
 			HRESULT result = S_OK;
+			_frameBuffer.MarkInactive();
 			if (_camera)
 			{
 				result = _camera->Stop();
@@ -1247,7 +1394,7 @@ namespace
 				ToggleCamera();
 				break;
 			case MenuExit:
-				DestroyWindow(_window);
+				PostQuitMessage(0);
 				break;
 			}
 		}
@@ -1281,6 +1428,9 @@ namespace
 		UrlStreamSource _urlSource;
 		IVideoSource* _activeSource = nullptr;
 		std::vector<BYTE> _pixels;
+		std::vector<BYTE> _blankRow;
+		std::vector<std::uint8_t> _sourcePixels;
+		std::vector<BYTE> _patternRows;
 		std::array<char, 2048> _urlInput{};
 		std::string _error;
 		UINT _compositorWidth = 0;
@@ -1296,6 +1446,12 @@ namespace
 		bool _fitSource = true;
 		bool _mirrorFlip = false;
 		bool _live = false;
+		bool _closeToTray = false;
+		bool _compositorDirty = true;
+		bool _hasCompositorFrame = false;
+		bool _frameNeedsPublish = true;
+		IVideoSource* _lastRenderedSource = nullptr;
+		std::uint64_t _lastRenderedSequence = 0;
 		bool _trayInstalled = false;
 		bool _classRegistered = false;
 		bool _comInitialized = false;
@@ -1308,6 +1464,26 @@ namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
+	HANDLE instanceMutex = CreateMutexW(
+		nullptr,
+		FALSE,
+		L"Local\\WinVCam_SingleInstance");
+	if (!instanceMutex)
+	{
+		MessageBoxW(
+			nullptr,
+			L"WinVCam could not create its single-instance guard.",
+			L"WinVCam",
+			MB_OK | MB_ICONERROR);
+		return 1;
+	}
+	if (GetLastError() == ERROR_ALREADY_EXISTS)
+	{
+		ActivateExistingInstance();
+		CloseHandle(instanceMutex);
+		return 0;
+	}
+
 	WinVCamApp app;
 	auto hr = app.Initialize(instance, showCommand);
 	if (FAILED(hr))
@@ -1317,10 +1493,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 			static_cast<unsigned int>(hr));
 		MessageBoxW(nullptr, message, L"WinVCam", MB_OK | MB_ICONERROR);
 		app.Shutdown();
+		CloseHandle(instanceMutex);
 		return static_cast<int>(hr);
 	}
 
 	const auto result = app.Run();
 	app.Shutdown();
+	CloseHandle(instanceMutex);
 	return result;
 }

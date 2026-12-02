@@ -166,7 +166,9 @@ void UrlStreamSource::Stop() noexcept
 	_condition.notify_all();
 	{
 		std::lock_guard lock(_mutex);
-		if (_process)
+		if (_job)
+			TerminateJobObject(_job, ERROR_CANCELLED);
+		else if (_process)
 			TerminateProcess(_process, ERROR_CANCELLED);
 	}
 	if (_worker.joinable() && _worker.get_id() != std::this_thread::get_id())
@@ -194,6 +196,11 @@ bool UrlStreamSource::CopyLatestFrameBgra(
 bool UrlStreamSource::IsActive() const noexcept
 {
 	return _video.IsActive();
+}
+
+std::uint64_t UrlStreamSource::GetFrameSequence() const noexcept
+{
+	return _video.GetFrameSequence();
 }
 
 UINT UrlStreamSource::GetWidth() const noexcept
@@ -361,6 +368,24 @@ HRESULT UrlStreamSource::RunYtDlp(
 		return HRESULT_FROM_WIN32(::GetLastError());
 	}
 
+	UniqueHandle job(CreateJobObjectW(nullptr, nullptr));
+	if (!job.Get())
+	{
+		error = "Could not create a yt-dlp process job.";
+		return HRESULT_FROM_WIN32(::GetLastError());
+	}
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION jobInfo{};
+	jobInfo.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+	if (!SetInformationJobObject(
+		job.Get(),
+		JobObjectExtendedLimitInformation,
+		&jobInfo,
+		sizeof(jobInfo)))
+	{
+		error = "Could not configure yt-dlp process cleanup.";
+		return HRESULT_FROM_WIN32(::GetLastError());
+	}
+
 	STARTUPINFOW startup{};
 	startup.cb = sizeof(startup);
 	startup.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
@@ -382,7 +407,7 @@ HRESULT UrlStreamSource::RunYtDlp(
 		nullptr,
 		nullptr,
 		TRUE,
-		CREATE_NO_WINDOW,
+		CREATE_NO_WINDOW | CREATE_SUSPENDED,
 		nullptr,
 		nullptr,
 		&startup,
@@ -394,13 +419,47 @@ HRESULT UrlStreamSource::RunYtDlp(
 	UniqueHandle process(processInfo.hProcess);
 	UniqueHandle processThread(processInfo.hThread);
 	CloseHandle(writePipe.Release());
+	if (!AssignProcessToJobObject(job.Get(), process.Get()))
+	{
+		const DWORD assignmentError = ::GetLastError();
+		error = "Could not attach yt-dlp.exe to its cleanup job.";
+		TerminateProcess(process.Get(), ERROR_ACCESS_DENIED);
+		WaitForSingleObject(process.Get(), INFINITE);
+		return HRESULT_FROM_WIN32(assignmentError);
+	}
 
+	bool cancelled = false;
 	{
 		std::lock_guard lock(_mutex);
 		if (_stopRequested.load())
-			TerminateProcess(process.Get(), ERROR_CANCELLED);
+		{
+			TerminateJobObject(job.Get(), ERROR_CANCELLED);
+			cancelled = true;
+		}
 		else
+		{
 			_process = process.Get();
+			_job = job.Get();
+		}
+	}
+	if (cancelled)
+	{
+		WaitForSingleObject(process.Get(), INFINITE);
+		return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+	}
+
+	if (ResumeThread(processThread.Get()) == static_cast<DWORD>(-1))
+	{
+		const DWORD resumeError = ::GetLastError();
+		TerminateJobObject(job.Get(), ERROR_CANCELLED);
+		WaitForSingleObject(process.Get(), INFINITE);
+		{
+			std::lock_guard lock(_mutex);
+			_process = nullptr;
+			_job = nullptr;
+		}
+		error = "Could not resume yt-dlp.exe.";
+		return HRESULT_FROM_WIN32(resumeError);
 	}
 
 	std::string output;
@@ -416,7 +475,7 @@ HRESULT UrlStreamSource::RunYtDlp(
 			{
 				error = "Could not read yt-dlp.exe output.";
 				pipeResult = HRESULT_FROM_WIN32(readError);
-				TerminateProcess(process.Get(), ERROR_READ_FAULT);
+				TerminateJobObject(job.Get(), ERROR_READ_FAULT);
 			}
 			break;
 		}
@@ -424,7 +483,7 @@ HRESULT UrlStreamSource::RunYtDlp(
 			break;
 		if (output.size() + bytesRead > MaxToolOutputBytes)
 		{
-			TerminateProcess(process.Get(), ERROR_BUFFER_OVERFLOW);
+			TerminateJobObject(job.Get(), ERROR_BUFFER_OVERFLOW);
 			error = "yt-dlp.exe produced too much output.";
 			pipeResult = HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);
 			break;
@@ -443,6 +502,8 @@ HRESULT UrlStreamSource::RunYtDlp(
 		std::lock_guard lock(_mutex);
 		if (_process == process.Get())
 			_process = nullptr;
+		if (_job == job.Get())
+			_job = nullptr;
 	}
 	if (_stopRequested.load())
 		return HRESULT_FROM_WIN32(ERROR_CANCELLED);

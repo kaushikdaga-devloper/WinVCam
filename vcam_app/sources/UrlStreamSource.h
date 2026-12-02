@@ -27,6 +27,7 @@ public:
 		UINT& height,
 		UINT& stride) override;
 	bool IsActive() const noexcept override;
+	std::uint64_t GetFrameSequence() const noexcept override;
 	UINT GetWidth() const noexcept override;
 	UINT GetHeight() const noexcept override;
 	std::string GetLastError() const override;
@@ -59,6 +60,7 @@ private:
 	std::string _error;
 	std::string _status = "No link playing.";
 	HANDLE _process = nullptr;
+	HANDLE _job = nullptr;
 	std::atomic<bool> _stopRequested{ false };
 	std::atomic<bool> _loop{ true };
 	std::atomic<bool> _resolving{ false };

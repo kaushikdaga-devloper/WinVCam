@@ -50,6 +50,7 @@ struct WgcSource::State
 	UINT width = 0;
 	UINT height = 0;
 	UINT stride = 0;
+	std::uint64_t frameSequence = 0;
 	std::atomic<float> cropLeft{ 0.0f };
 	std::atomic<float> cropRight{ 0.0f };
 	std::atomic<float> cropTop{ 0.0f };
@@ -138,6 +139,7 @@ HRESULT WgcSource::Select(HWND parentWindow)
 	state->cropRight.store(_cropRight.load());
 	state->cropTop.store(_cropTop.load());
 	state->cropBottom.store(_cropBottom.load());
+	state->frameSequence = _frameSequenceBase;
 
 	auto hr = CreateCaptureDevice(state);
 	if (FAILED(hr))
@@ -260,6 +262,10 @@ void WgcSource::Stop() noexcept
 	{
 		SetStateError(state, winrt::to_string(error.message()));
 	}
+	{
+		std::lock_guard lock(state->pixelsMutex);
+		_frameSequenceBase = std::max(_frameSequenceBase, state->frameSequence);
+	}
 }
 
 bool WgcSource::CopyLatestFrameBgra(
@@ -284,6 +290,15 @@ bool WgcSource::CopyLatestFrameBgra(
 bool WgcSource::IsActive() const noexcept
 {
 	return _state && _state->active.load();
+}
+
+std::uint64_t WgcSource::GetFrameSequence() const noexcept
+{
+	auto state = _state;
+	if (!state)
+		return 0;
+	std::lock_guard lock(state->pixelsMutex);
+	return state->frameSequence;
 }
 
 UINT WgcSource::GetWidth() const noexcept
@@ -538,6 +553,7 @@ void WgcSource::OnFrameArrived(
 			state->width = outputWidth;
 			state->height = outputHeight;
 			state->stride = outputStride;
+			++state->frameSequence;
 			state->error.clear();
 		}
 		state->active.store(true);

@@ -11,12 +11,14 @@ class FrameGenerator
 	winvcam::SharedFrameBuffer _sharedFrameBuffer;
 	wil::com_ptr_nothrow<ID3D11Texture2D> _texture;
 	wil::com_ptr_nothrow<ID2D1RenderTarget> _renderTarget;
+	wil::com_ptr_nothrow<ID2D1Bitmap> _sharedFrameBitmap;
 	wil::com_ptr_nothrow<ID2D1SolidColorBrush> _whiteBrush;
 	wil::com_ptr_nothrow<IDWriteTextFormat> _textFormat;
 	wil::com_ptr_nothrow<IDWriteFactory> _dwrite;
 	wil::com_ptr_nothrow<IMFTransform> _converter;
 	wil::com_ptr_nothrow<IWICBitmap> _bitmap;
 	wil::com_ptr_nothrow<IMFDXGIDeviceManager> _dxgiManager;
+	LONG64 _sharedFrameSequence = -1;
 
 	HRESULT CreateRenderTargetResources(UINT width, UINT height);
 

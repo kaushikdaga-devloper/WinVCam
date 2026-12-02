@@ -26,6 +26,7 @@ public:
 		UINT& height,
 		UINT& stride) override;
 	bool IsActive() const noexcept override;
+	std::uint64_t GetFrameSequence() const noexcept override;
 	UINT GetWidth() const noexcept override;
 	UINT GetHeight() const noexcept override;
 	std::string GetLastError() const override;
@@ -76,6 +77,7 @@ private:
 	UINT _stride = 0;
 	double _positionSeconds = 0.0;
 	double _durationSeconds = 0.0;
+	std::uint64_t _frameSequence = 0;
 	double _seekSeconds = 0.0;
 	bool _loaded = false;
 	bool _seekPending = false;

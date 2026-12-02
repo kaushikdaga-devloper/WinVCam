@@ -141,6 +141,7 @@ namespace
 			context->hw_device_ctx = av_buffer_ref(resources.hardwareDevice);
 			context->get_format = SelectHardwareFormat;
 		}
+		context->thread_count = 2;
 		error = avcodec_open2(context, codec, nullptr);
 		if (error < 0)
 		{
@@ -286,6 +287,12 @@ bool VideoFileSource::CopyLatestFrameBgra(
 bool VideoFileSource::IsActive() const noexcept
 {
 	return _active.load();
+}
+
+std::uint64_t VideoFileSource::GetFrameSequence() const noexcept
+{
+	std::lock_guard lock(_mutex);
+	return _frameSequence;
 }
 
 UINT VideoFileSource::GetWidth() const noexcept
@@ -442,6 +449,7 @@ void VideoFileSource::PublishFrame(
 	_height = height;
 	_stride = stride;
 	_positionSeconds = positionSeconds;
+	++_frameSequence;
 	_active.store(true);
 }
 

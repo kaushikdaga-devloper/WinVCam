@@ -23,6 +23,7 @@ public:
 		UINT& height,
 		UINT& stride) override;
 	bool IsActive() const noexcept override;
+	std::uint64_t GetFrameSequence() const noexcept override;
 	UINT GetWidth() const noexcept override;
 	UINT GetHeight() const noexcept override;
 	std::string GetLastError() const override;
@@ -52,4 +53,5 @@ private:
 	std::atomic<float> _cropRight{ 0.0f };
 	std::atomic<float> _cropTop{ 0.0f };
 	std::atomic<float> _cropBottom{ 0.0f };
+	std::uint64_t _frameSequenceBase = 0;
 };

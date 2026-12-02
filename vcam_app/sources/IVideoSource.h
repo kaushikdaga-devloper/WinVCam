@@ -19,6 +19,7 @@ public:
 		UINT& height,
 		UINT& stride) = 0;
 	virtual bool IsActive() const noexcept = 0;
+	virtual std::uint64_t GetFrameSequence() const noexcept = 0;
 	virtual UINT GetWidth() const noexcept = 0;
 	virtual UINT GetHeight() const noexcept = 0;
 	virtual std::string GetLastError() const = 0;

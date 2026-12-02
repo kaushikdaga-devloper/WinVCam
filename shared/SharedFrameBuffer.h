@@ -24,7 +24,7 @@ namespace winvcam
 		LONG height;
 		LONG stride;
 		LONG64 sequence;
-		LONG64 timestamp;
+		alignas(8) volatile LONG64 timestamp;
 		BYTE pixels[MaxFrameBytes];
 	};
 
@@ -87,7 +87,10 @@ namespace winvcam
 			if (!_layout || !_slot || InterlockedCompareExchange(&_layout->activeFlag, 0, 0) == 0)
 				return false;
 
-			auto timestamp = static_cast<ULONGLONG>(_slot->timestamp);
+			auto timestamp = static_cast<ULONGLONG>(InterlockedCompareExchange64(
+				const_cast<volatile LONG64*>(&_slot->timestamp),
+				0,
+				0));
 			auto now = GetTickCount64();
 			return timestamp <= now && now - timestamp <= maxAgeMs;
 		}
@@ -182,6 +185,7 @@ namespace winvcam
 				return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
 			}
 
+			InterlockedExchange(&_layout->activeFlag, 0);
 			_writer = true;
 			return S_OK;
 		}
@@ -250,8 +254,7 @@ namespace winvcam
 
 		void Close() noexcept
 		{
-			if (_writer && _layout)
-				InterlockedExchange(&_layout->activeFlag, 0);
+			MarkInactive();
 
 			_writer = false;
 			if (_layout)
@@ -264,6 +267,29 @@ namespace winvcam
 				CloseHandle(_mapping);
 				_mapping = nullptr;
 			}
+		}
+
+		void MarkInactive() noexcept
+		{
+			if (_writer && _layout)
+				InterlockedExchange(&_layout->activeFlag, 0);
+		}
+
+		HRESULT Heartbeat() noexcept
+		{
+			if (!_writer || !_layout)
+				return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
+			if (InterlockedCompareExchange(&_layout->activeFlag, 0, 0) == 0)
+				return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+
+			const auto index = InterlockedCompareExchange(&_layout->activeSlot, 0, 0);
+			if (index < 0 || index >= 3)
+				return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+
+			const auto timestamp = static_cast<LONG64>(GetTickCount64());
+			InterlockedExchange64(&_layout->slots[index].timestamp, timestamp);
+			InterlockedExchange64(&_layout->frameTimestamp, timestamp);
+			return S_OK;
 		}
 
 		HRESULT WriteFrame(BYTE const* pixels, LONG width, LONG height, LONG stride) noexcept
@@ -304,14 +330,15 @@ namespace winvcam
 			target->height = height;
 			target->stride = stride;
 			target->sequence = InterlockedIncrement64(&_layout->sequenceCounter);
-			target->timestamp = static_cast<LONG64>(GetTickCount64());
+			const auto timestamp = static_cast<LONG64>(GetTickCount64());
+			InterlockedExchange64(&target->timestamp, timestamp);
 			MemoryBarrier();
 			InterlockedExchange(&target->accessState, 0);
 
 			InterlockedExchange(&_layout->width, width);
 			InterlockedExchange(&_layout->height, height);
 			InterlockedExchange(&_layout->stride, stride);
-			InterlockedExchange64(&_layout->frameTimestamp, target->timestamp);
+			InterlockedExchange64(&_layout->frameTimestamp, timestamp);
 			MemoryBarrier();
 			InterlockedExchange(&_layout->activeSlot, targetIndex);
 			InterlockedExchange(&_layout->activeFlag, 1);

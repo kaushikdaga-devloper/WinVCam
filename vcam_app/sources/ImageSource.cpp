@@ -359,6 +359,7 @@ HRESULT ImageSource::Start()
 	if (_pixels.empty())
 		return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
 	_active = true;
+	++_frameSequence;
 	return S_OK;
 }
 
@@ -385,6 +386,11 @@ bool ImageSource::CopyLatestFrameBgra(
 bool ImageSource::IsActive() const noexcept
 {
 	return _active && !_pixels.empty();
+}
+
+std::uint64_t ImageSource::GetFrameSequence() const noexcept
+{
+	return _frameSequence;
 }
 
 UINT ImageSource::GetWidth() const noexcept
