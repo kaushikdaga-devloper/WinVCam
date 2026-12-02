@@ -93,7 +93,9 @@ endforeach()
 add_executable(WinVCam WIN32
     "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/sources/ImageSource.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/sources/UrlStreamSource.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/sources/VideoFileSource.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/sources/WgcSource.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/resources/resources.rc"
 )
 
@@ -101,6 +103,7 @@ target_include_directories(WinVCam PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/shared"
     "${CMAKE_CURRENT_SOURCE_DIR}/vcam_app/resources"
+    "${CPPWINRT_INCLUDE_DIR}"
     "${FFMPEG_ROOT}/include"
     "${STB_INCLUDE_DIR}"
 )
@@ -127,22 +130,28 @@ target_link_libraries(WinVCam PRIVATE
     comdlg32
     user32
     gdi32
+    runtimeobject
+    windowsapp
     "${FFMPEG_ROOT}/lib/avformat.lib"
     "${FFMPEG_ROOT}/lib/avcodec.lib"
     "${FFMPEG_ROOT}/lib/avutil.lib"
     "${FFMPEG_ROOT}/lib/swscale.lib"
 )
 
-file(GLOB FFMPEG_RUNTIME_DLLS "${FFMPEG_ROOT}/bin/*.dll")
-if(NOT FFMPEG_RUNTIME_DLLS)
-    message(FATAL_ERROR "No FFmpeg runtime DLLs were found in ${FFMPEG_ROOT}/bin.")
-endif()
+set(FFMPEG_RUNTIME_DLLS)
+foreach(library avcodec avformat avutil swscale swresample)
+    file(GLOB library_dlls LIST_DIRECTORIES FALSE "${FFMPEG_ROOT}/bin/${library}-*.dll")
+    if(NOT library_dlls)
+        message(FATAL_ERROR "No ${library} runtime DLL was found in ${FFMPEG_ROOT}/bin.")
+    endif()
+    list(APPEND FFMPEG_RUNTIME_DLLS ${library_dlls})
+endforeach()
 
 add_custom_command(TARGET WinVCam POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${FFMPEG_RUNTIME_DLLS}
         "$<TARGET_FILE_DIR:WinVCam>"
-    COMMENT "Copying FFmpeg runtime DLLs beside WinVCam.exe"
+    COMMENT "Copying required FFmpeg runtime DLLs beside WinVCam.exe"
 )
 
 set_target_properties(WinVCam PROPERTIES

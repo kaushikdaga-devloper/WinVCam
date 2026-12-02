@@ -1,16 +1,29 @@
 #Requires -RunAsAdministrator
 
 param(
-    [string]$BuildDirectory = (Join-Path $PSScriptRoot '..\build')
+    [string]$BuildDirectory
 )
 
 $ErrorActionPreference = 'Stop'
-$buildPathInput = $BuildDirectory
-if (-not [System.IO.Path]::IsPathRooted($buildPathInput)) {
-    $buildPathInput = Join-Path $PSScriptRoot $buildPathInput
+$sourceDll = $null
+if (-not [string]::IsNullOrWhiteSpace($BuildDirectory)) {
+    $buildPathInput = $BuildDirectory
+    if (-not [System.IO.Path]::IsPathRooted($buildPathInput)) {
+        $buildPathInput = Join-Path $PSScriptRoot $buildPathInput
+    }
+    $buildPath = (Resolve-Path -LiteralPath $buildPathInput).Path
+    $sourceDll = Join-Path $buildPath 'bin\VCamSource.dll'
 }
-$buildPath = (Resolve-Path -LiteralPath $buildPathInput).Path
-$sourceDll = Join-Path $buildPath 'bin\VCamSource.dll'
+else {
+    $packagedDll = Join-Path (Split-Path -Parent $PSScriptRoot) 'VCamSource.dll'
+    if (Test-Path -LiteralPath $packagedDll -PathType Leaf) {
+        $sourceDll = $packagedDll
+    }
+    else {
+        $buildPath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\build')).Path
+        $sourceDll = Join-Path $buildPath 'bin\VCamSource.dll'
+    }
+}
 $installDirectory = Join-Path $env:ProgramData 'WinVCam'
 $installedDll = Join-Path $installDirectory 'VCamSource.dll'
 $regsvr32 = Join-Path $env:WINDIR 'System32\regsvr32.exe'

@@ -12,6 +12,7 @@ extern "C"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cwctype>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -73,6 +74,19 @@ namespace
 			return {};
 		result.resize(static_cast<size_t>(required - 1));
 		return result;
+	}
+
+	bool IsNetworkUrl(std::wstring const& value)
+	{
+		std::wstring lower = value;
+		std::transform(lower.begin(), lower.end(), lower.begin(), [](wchar_t character) {
+			return static_cast<wchar_t>(std::towlower(character));
+		});
+		return lower.rfind(L"http://", 0) == 0 ||
+			lower.rfind(L"https://", 0) == 0 ||
+			lower.rfind(L"rtsp://", 0) == 0 ||
+			lower.rfind(L"rtmp://", 0) == 0 ||
+			lower.rfind(L"rtmps://", 0) == 0;
 	}
 
 	bool SupportsD3D11Decode(const AVCodec* codec)
@@ -147,7 +161,8 @@ HRESULT VideoFileSource::Load(const std::wstring& path)
 {
 	Stop();
 	const auto attributes = GetFileAttributesW(path.c_str());
-	if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+	if (!IsNetworkUrl(path) &&
+		(attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0))
 	{
 		const auto error = attributes == INVALID_FILE_ATTRIBUTES
 			? ::GetLastError()
@@ -442,17 +457,30 @@ void VideoFileSource::DecodeWorker()
 	std::string failure;
 	int streamIndex = -1;
 	const AVCodec* codec = nullptr;
-	int ffmpegResult = avformat_open_input(&resources.format, _pathUtf8.c_str(), nullptr, nullptr);
-	if (ffmpegResult < 0)
+	resources.format = avformat_alloc_context();
+	if (!resources.format)
+		failure = "Could not allocate the video input context.";
+	else
+	{
+		resources.format->interrupt_callback.callback = [](void* context) -> int
+		{
+			return static_cast<VideoFileSource*>(context)->_stopRequested.load() ? 1 : 0;
+		};
+		resources.format->interrupt_callback.opaque = this;
+	}
+	int ffmpegResult = failure.empty()
+		? avformat_open_input(&resources.format, _pathUtf8.c_str(), nullptr, nullptr)
+		: AVERROR(ENOMEM);
+	if (ffmpegResult < 0 && !_stopRequested.load())
 		failure = "Could not open video: " + FfmpegError(ffmpegResult);
 
-	if (failure.empty())
+	if (failure.empty() && !_stopRequested.load())
 	{
 		ffmpegResult = avformat_find_stream_info(resources.format, nullptr);
-		if (ffmpegResult < 0)
+		if (ffmpegResult < 0 && !_stopRequested.load())
 			failure = "Could not inspect video: " + FfmpegError(ffmpegResult);
 	}
-	if (failure.empty())
+	if (failure.empty() && !_stopRequested.load())
 	{
 		streamIndex = av_find_best_stream(
 			resources.format,
@@ -465,7 +493,7 @@ void VideoFileSource::DecodeWorker()
 			failure = "No supported video stream was found.";
 	}
 
-	if (failure.empty())
+	if (failure.empty() && !_stopRequested.load())
 	{
 		const auto* stream = resources.format->streams[streamIndex];
 		const double streamDuration = stream->duration != AV_NOPTS_VALUE
@@ -512,7 +540,7 @@ void VideoFileSource::DecodeWorker()
 		}
 	}
 
-	if (failure.empty())
+	if (failure.empty() && !_stopRequested.load())
 	{
 		resources.packet = av_packet_alloc();
 		resources.decodedFrame = av_frame_alloc();
@@ -521,7 +549,7 @@ void VideoFileSource::DecodeWorker()
 			failure = "Could not allocate video decode buffers.";
 	}
 
-	if (failure.empty())
+	if (failure.empty() && !_stopRequested.load())
 	{
 		const auto* stream = resources.format->streams[streamIndex];
 		const auto timeBase = stream->time_base;
@@ -704,7 +732,8 @@ void VideoFileSource::DecodeWorker()
 			}
 			if (ffmpegResult < 0)
 			{
-				failure = "Could not read the video stream: " + FfmpegError(ffmpegResult);
+				if (!_stopRequested.load())
+					failure = "Could not read the video stream: " + FfmpegError(ffmpegResult);
 				break;
 			}
 

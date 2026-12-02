@@ -15,7 +15,9 @@
 #include "resource.h"
 #include "sources/ImageSource.h"
 #include "sources/IVideoSource.h"
+#include "sources/UrlStreamSource.h"
 #include "sources/VideoFileSource.h"
+#include "sources/WgcSource.h"
 
 #include <algorithm>
 #include <array>
@@ -231,6 +233,8 @@ namespace
 
 		void Shutdown() noexcept
 		{
+			_urlSource.Stop();
+			_wgcSource.Stop();
 			_videoSource.Stop();
 			_imageSource.Stop();
 			StopCamera(false);
@@ -795,12 +799,74 @@ namespace
 				}
 				if (ImGui::BeginTabItem("Screen / Window"))
 				{
-					ImGui::TextDisabled("Screen and window capture controls will be connected in Stage 4.");
+					if (ImGui::Button("Select Screen or Window"))
+						SelectCaptureTarget();
+
+					const auto targetName = ToUtf8(_wgcSource.GetTargetName());
+					if (!targetName.empty())
+						ImGui::TextWrapped("Capturing: %s", targetName.c_str());
+					else if (_wgcSource.IsSelecting())
+						ImGui::TextDisabled("Waiting for a screen or window selection...");
+					else
+						ImGui::TextDisabled("No screen or window selected.");
+
+					bool showCursor = _wgcSource.IsCursorCaptureEnabled();
+					if (ImGui::Checkbox("Show Cursor", &showCursor))
+						_wgcSource.SetShowCursor(showCursor);
+					ImGui::SameLine();
+					if (ImGui::Button("Stop Capture"))
+					{
+						_wgcSource.Stop();
+						if (_activeSource == &_wgcSource)
+							_activeSource = nullptr;
+						_error.clear();
+					}
+
+					const float sliderWidth = std::max(
+						120.0f,
+						(ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+					ImGui::SetNextItemWidth(sliderWidth);
+					if (ImGui::SliderFloat("Crop Left (%)", &_cropLeft, 0.0f, 45.0f, "%.0f%%"))
+						_wgcSource.SetCrop(_cropLeft, _cropRight, _cropTop, _cropBottom);
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(sliderWidth);
+					if (ImGui::SliderFloat("Crop Right (%)", &_cropRight, 0.0f, 45.0f, "%.0f%%"))
+						_wgcSource.SetCrop(_cropLeft, _cropRight, _cropTop, _cropBottom);
+					ImGui::SetNextItemWidth(sliderWidth);
+					if (ImGui::SliderFloat("Crop Top (%)", &_cropTop, 0.0f, 45.0f, "%.0f%%"))
+						_wgcSource.SetCrop(_cropLeft, _cropRight, _cropTop, _cropBottom);
+					ImGui::SameLine();
+					ImGui::SetNextItemWidth(sliderWidth);
+					if (ImGui::SliderFloat("Crop Bottom (%)", &_cropBottom, 0.0f, 45.0f, "%.0f%%"))
+						_wgcSource.SetCrop(_cropLeft, _cropRight, _cropTop, _cropBottom);
 					ImGui::EndTabItem();
 				}
 				if (ImGui::BeginTabItem("Media Link"))
 				{
-					ImGui::TextDisabled("Media URL controls will be connected in Stage 4.");
+					ImGui::SetNextItemWidth(-1.0f);
+					ImGui::InputTextWithHint(
+						"##MediaLinkUrl",
+						"Enter a media URL",
+						_urlInput.data(),
+						_urlInput.size());
+					if (ImGui::Button("Play Link"))
+						PlayUrl();
+					ImGui::SameLine();
+					ImGui::Checkbox("Loop / Auto-Reconnect", &_urlLoop);
+					_urlSource.SetLoop(_urlLoop);
+					ImGui::SameLine();
+					if (ImGui::Button("Stop Link"))
+					{
+						_urlSource.Stop();
+						if (_activeSource == &_urlSource)
+							_activeSource = nullptr;
+						_error.clear();
+					}
+					const auto linkStatus = _urlSource.GetStatus();
+					ImGui::Text(
+						"%s%s",
+						_urlSource.IsResolving() ? "Loading: " : "Status: ",
+						linkStatus.c_str());
 					ImGui::EndTabItem();
 				}
 				ImGui::EndTabBar();
@@ -867,6 +933,8 @@ namespace
 				return;
 
 			_videoSource.Stop();
+			_urlSource.Stop();
+			_wgcSource.Stop();
 			_activeSource = nullptr;
 			_error.clear();
 			const auto hr = _imageSource.Load(path);
@@ -891,6 +959,8 @@ namespace
 				return;
 
 			_imageSource.Stop();
+			_urlSource.Stop();
+			_wgcSource.Stop();
 			_activeSource = nullptr;
 			_error.clear();
 			auto hr = _videoSource.Load(path);
@@ -928,6 +998,43 @@ namespace
 			_error.clear();
 		}
 
+		void SelectCaptureTarget()
+		{
+			_videoSource.Stop();
+			_imageSource.Stop();
+			_urlSource.Stop();
+			_wgcSource.Stop();
+			_activeSource = nullptr;
+			_error.clear();
+			const auto hr = _wgcSource.Select(_window);
+			if (FAILED(hr))
+			{
+				SetError("Select screen or window", hr);
+				return;
+			}
+			_activeSource = &_wgcSource;
+		}
+
+		void PlayUrl()
+		{
+			_videoSource.Stop();
+			_imageSource.Stop();
+			_wgcSource.Stop();
+			_urlSource.Stop();
+			_activeSource = nullptr;
+			_error.clear();
+			_urlSource.SetLoop(_urlLoop);
+			const auto hr = _urlSource.Play(_urlInput.data());
+			if (FAILED(hr))
+			{
+				_error = _urlSource.GetLastError();
+				if (_error.empty())
+					SetError("Play media link", hr);
+				return;
+			}
+			_activeSource = &_urlSource;
+		}
+
 		std::string CurrentError() const
 		{
 			if (!_error.empty())
@@ -936,6 +1043,10 @@ namespace
 				return _videoSource.GetLastError();
 			if (_activeSource == &_imageSource)
 				return _imageSource.GetLastError();
+			if (_activeSource == &_wgcSource)
+				return _wgcSource.GetLastError();
+			if (_activeSource == &_urlSource)
+				return _urlSource.GetLastError();
 			return {};
 		}
 
@@ -1166,14 +1277,22 @@ namespace
 		winvcam::SharedFrameBuffer _frameBuffer;
 		ImageSource _imageSource;
 		VideoFileSource _videoSource;
+		WgcSource _wgcSource;
+		UrlStreamSource _urlSource;
 		IVideoSource* _activeSource = nullptr;
 		std::vector<BYTE> _pixels;
+		std::array<char, 2048> _urlInput{};
 		std::string _error;
 		UINT _compositorWidth = 0;
 		UINT _compositorHeight = 0;
 		UINT _scrollOffset = 0;
 		UINT _frameNumber = 0;
 		int _resolutionIndex = 0;
+		float _cropLeft = 0.0f;
+		float _cropRight = 0.0f;
+		float _cropTop = 0.0f;
+		float _cropBottom = 0.0f;
+		bool _urlLoop = true;
 		bool _fitSource = true;
 		bool _mirrorFlip = false;
 		bool _live = false;
