@@ -155,11 +155,12 @@ HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** 
 	_renderTarget->Clear(D2D1::ColorF(0.055f, 0.063f, 0.078f, 1.0f));
 	if (frameBitmap)
 	{
-		auto widthScale = static_cast<FLOAT>(_width) / frame.Width();
-		auto heightScale = static_cast<FLOAT>(_height) / frame.Height();
+		auto frameSize = frameBitmap->GetSize();
+		auto widthScale = static_cast<FLOAT>(_width) / frameSize.width;
+		auto heightScale = static_cast<FLOAT>(_height) / frameSize.height;
 		auto scale = widthScale < heightScale ? widthScale : heightScale;
-		auto drawWidth = frame.Width() * scale;
-		auto drawHeight = frame.Height() * scale;
+		auto drawWidth = frameSize.width * scale;
+		auto drawHeight = frameSize.height * scale;
 		D2D1_RECT_F destination{
 			(_width - drawWidth) / 2.0f,
 			(_height - drawHeight) / 2.0f,
