@@ -16,11 +16,19 @@
 #include <string>
 #include <utility>
 
-using namespace winrt::Windows::Foundation;
-using namespace winrt::Windows::Graphics;
-using namespace winrt::Windows::Graphics::Capture;
-using namespace winrt::Windows::Graphics::DirectX;
-using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
+#include <winrt/Windows.Foundation.h>
+
+namespace winrt_foundation = winrt::Windows::Foundation;
+namespace winrt_graphics = winrt::Windows::Graphics;
+namespace winrt_capture = winrt::Windows::Graphics::Capture;
+namespace winrt_directx = winrt::Windows::Graphics::DirectX;
+namespace winrt_direct3d11 = winrt::Windows::Graphics::DirectX::Direct3D11;
+
+struct __declspec(uuid("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1"))
+	IWinRtDxgiInterfaceAccess : IUnknown
+{
+	virtual HRESULT STDMETHODCALLTYPE GetInterface(REFIID riid, void** object) = 0;
+};
 
 struct WgcSource::State
 {
@@ -29,13 +37,13 @@ struct WgcSource::State
 	Microsoft::WRL::ComPtr<ID3D11Device> device;
 	Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
 	Microsoft::WRL::ComPtr<ID3D11Texture2D> stagingTexture;
-	IDirect3DDevice winrtDevice{ nullptr };
-	GraphicsCaptureItem item{ nullptr };
-	Direct3D11CaptureFramePool framePool{ nullptr };
-	GraphicsCaptureSession session{ nullptr };
-	winrt::Windows::Foundation::IAsyncOperation<GraphicsCaptureItem> pickerOperation{ nullptr };
+	winrt_direct3d11::IDirect3DDevice winrtDevice{ nullptr };
+	winrt_capture::GraphicsCaptureItem item{ nullptr };
+	winrt_capture::Direct3D11CaptureFramePool framePool{ nullptr };
+	winrt_capture::GraphicsCaptureSession session{ nullptr };
+	winrt_foundation::IAsyncOperation<winrt_capture::GraphicsCaptureItem> pickerOperation{ nullptr };
 	winrt::event_token frameArrivedToken{};
-	SizeInt32 frameSize{};
+	winrt_graphics::SizeInt32 frameSize{};
 	std::wstring targetName;
 	std::string error;
 	std::vector<std::uint8_t> pixels;
@@ -104,7 +112,7 @@ HRESULT WgcSource::CreateCaptureDevice(const std::shared_ptr<State>& state)
 	hr = CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice.Get(), inspectable.put());
 	if (FAILED(hr))
 		return hr;
-	state->winrtDevice = inspectable.as<IDirect3DDevice>();
+	state->winrtDevice = inspectable.as<winrt_direct3d11::IDirect3DDevice>();
 	return S_OK;
 }
 
@@ -113,7 +121,7 @@ HRESULT WgcSource::Select(HWND parentWindow)
 	Stop();
 	if (!parentWindow || !IsWindow(parentWindow))
 		return E_INVALIDARG;
-	if (!GraphicsCaptureSession::IsSupported())
+	if (!winrt_capture::GraphicsCaptureSession::IsSupported())
 		return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
 
 	std::shared_ptr<State> state;
@@ -137,8 +145,8 @@ HRESULT WgcSource::Select(HWND parentWindow)
 
 	try
 	{
-		GraphicsCapturePicker picker;
-		auto* pickerUnknown = reinterpret_cast<IUnknown*>(winrt::get_abi(picker));
+		winrt_capture::GraphicsCapturePicker picker;
+		auto* pickerUnknown = reinterpret_cast<::IUnknown*>(winrt::get_abi(picker));
 		Microsoft::WRL::ComPtr<IInitializeWithWindow> initializeWithWindow;
 		hr = pickerUnknown->QueryInterface(IID_PPV_ARGS(&initializeWithWindow));
 		if (FAILED(hr))
@@ -151,15 +159,15 @@ HRESULT WgcSource::Select(HWND parentWindow)
 		_state = state;
 		state->pickerOperation.Completed(
 			[state](
-				winrt::Windows::Foundation::IAsyncOperation<GraphicsCaptureItem> const& operation,
-				AsyncStatus status)
+				winrt_foundation::IAsyncOperation<winrt_capture::GraphicsCaptureItem> const& operation,
+				winrt_foundation::AsyncStatus status)
 			{
 				if (state->stopping.load())
 					return;
-				if (status != AsyncStatus::Completed)
+				if (status != winrt_foundation::AsyncStatus::Completed)
 				{
 					state->selecting.store(false);
-					if (status == AsyncStatus::Error)
+					if (status == winrt_foundation::AsyncStatus::Error)
 						WgcSource::SetStateError(state, "The screen or window picker failed.");
 					else
 						WgcSource::SetStateError(state, "Capture selection was cancelled.");
@@ -369,7 +377,7 @@ HRESULT WgcSource::Start()
 
 void WgcSource::StartCapture(
 	const std::shared_ptr<State>& state,
-	const GraphicsCaptureItem& item)
+	const winrt_capture::GraphicsCaptureItem& item)
 {
 	std::lock_guard captureLock(state->captureMutex);
 	if (state->stopping.load())
@@ -385,17 +393,17 @@ void WgcSource::StartCapture(
 		state->error.clear();
 	}
 
-	state->framePool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+	state->framePool = winrt_capture::Direct3D11CaptureFramePool::CreateFreeThreaded(
 		state->winrtDevice,
-		DirectXPixelFormat::B8G8R8A8UIntNormalized,
+		winrt_directx::DirectXPixelFormat::B8G8R8A8UIntNormalized,
 		2,
 		state->frameSize);
 	state->session = state->framePool.CreateCaptureSession(item);
 	state->session.IsCursorCaptureEnabled(state->showCursor.load());
 	state->frameArrivedToken = state->framePool.FrameArrived(
 		[state](
-			Direct3D11CaptureFramePool const& sender,
-			winrt::Windows::Foundation::IInspectable const&)
+			winrt_capture::Direct3D11CaptureFramePool const& sender,
+			winrt_foundation::IInspectable const&)
 		{
 			WgcSource::OnFrameArrived(state, sender);
 		});
@@ -406,7 +414,7 @@ void WgcSource::StartCapture(
 
 void WgcSource::OnFrameArrived(
 	const std::shared_ptr<State>& state,
-	const Direct3D11CaptureFramePool& sender)
+	const winrt_capture::Direct3D11CaptureFramePool& sender)
 {
 	if (state->stopping.load())
 		return;
@@ -420,7 +428,7 @@ void WgcSource::OnFrameArrived(
 			return;
 		const auto contentSize = frame.ContentSize();
 		auto surface = frame.Surface();
-		auto access = surface.as<IDirect3DDxgiInterfaceAccess>();
+		auto access = surface.as<IWinRtDxgiInterfaceAccess>();
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> sourceTexture;
 		auto hr = access->GetInterface(IID_PPV_ARGS(&sourceTexture));
 		if (FAILED(hr))
@@ -517,7 +525,7 @@ void WgcSource::OnFrameArrived(
 			{
 				sender.Recreate(
 					state->winrtDevice,
-					DirectXPixelFormat::B8G8R8A8UIntNormalized,
+					winrt_directx::DirectXPixelFormat::B8G8R8A8UIntNormalized,
 					2,
 					contentSize);
 				state->frameSize = contentSize;
