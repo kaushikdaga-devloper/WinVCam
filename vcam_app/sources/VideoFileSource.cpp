@@ -150,7 +150,7 @@ HRESULT VideoFileSource::Load(const std::wstring& path)
 	if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
 	{
 		const auto error = attributes == INVALID_FILE_ATTRIBUTES
-			? GetLastError()
+			? ::GetLastError()
 			: ERROR_DIRECTORY;
 		SetError("Could not open the selected video file.");
 		return HRESULT_FROM_WIN32(error == ERROR_SUCCESS ? ERROR_FILE_NOT_FOUND : error);
