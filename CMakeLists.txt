@@ -1,0 +1,89 @@
+cmake_minimum_required(VERSION 3.24)
+
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
+    set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+        CACHE STRING "vcpkg toolchain file")
+endif()
+
+project(WinVCamStage1 LANGUAGES CXX RC)
+
+if(NOT WIN32 OR NOT MSVC)
+    message(FATAL_ERROR "WinVCam requires the x64 MSVC toolchain on Windows.")
+endif()
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "Configure WinVCam with the x64 generator platform (-A x64).")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_path(WIL_INCLUDE_DIR NAMES wil/result.h REQUIRED)
+find_path(CPPWINRT_INCLUDE_DIR NAMES winrt/base.h REQUIRED)
+
+set(VCAM_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vcam_source")
+
+add_library(VCamSource SHARED
+    "${VCAM_SOURCE_DIR}/Activator.cpp"
+    "${VCAM_SOURCE_DIR}/dllmain.cpp"
+    "${VCAM_SOURCE_DIR}/EnumNames.cpp"
+    "${VCAM_SOURCE_DIR}/FrameGenerator.cpp"
+    "${VCAM_SOURCE_DIR}/MediaSource.cpp"
+    "${VCAM_SOURCE_DIR}/MediaStream.cpp"
+    "${VCAM_SOURCE_DIR}/MFTools.cpp"
+    "${VCAM_SOURCE_DIR}/pch.cpp"
+    "${VCAM_SOURCE_DIR}/Tools.cpp"
+    "${VCAM_SOURCE_DIR}/WinTrace.cpp"
+    "${VCAM_SOURCE_DIR}/VCamSampleSource.rc"
+    "${VCAM_SOURCE_DIR}/VCamSampleSource.def"
+)
+
+target_include_directories(VCamSource PRIVATE
+    "${VCAM_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared"
+    "${WIL_INCLUDE_DIR}"
+    "${CPPWINRT_INCLUDE_DIR}"
+)
+
+target_compile_definitions(VCamSource PRIVATE
+    UNICODE
+    _UNICODE
+    _WINDOWS
+    _USRDLL
+    VCAMSAMPLESOURCE_EXPORTS
+)
+
+target_compile_options(VCamSource PRIVATE /W3 /permissive- /sdl /Zc:__cplusplus)
+
+target_link_libraries(VCamSource PRIVATE
+    advapi32
+    d2d1
+    d3d11
+    dwrite
+    mf
+    mfplat
+    mfsensorgroup
+    mfvirtualcamera
+    mfuuid
+    ole32
+    runtimeobject
+    windowsapp
+    windowscodecs
+    dxgi
+)
+
+set_target_properties(VCamSource PROPERTIES
+    OUTPUT_NAME "VCamSource"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
+
+foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    set_target_properties(VCamSource PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/bin"
+        LIBRARY_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/bin"
+        ARCHIVE_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/lib"
+    )
+endforeach()

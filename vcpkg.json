@@ -1,0 +1,16 @@
+{
+  "name": "winvcam",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "cppwinrt",
+    {
+      "name": "imgui",
+      "features": [
+        "win32-binding",
+        "dx11-binding"
+      ]
+    },
+    "stb",
+    "wil"
+  ]
+}
